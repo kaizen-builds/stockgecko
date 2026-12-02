@@ -3,6 +3,7 @@ import asyncio
 import logging
 import os
 
+import card
 import coingecko  # loads .env
 import tools
 
@@ -117,8 +118,8 @@ async def _liquid_tickers(n: int) -> list[str]:
     return [i["ticker"] for i in r.get("ideas") or []]
 
 
-def _ok(text, buttons=None, reply=None):
-    return text, buttons or [], reply
+def _ok(text, buttons=None, reply=None, photo=None):
+    return text, buttons or [], reply, photo
 
 
 async def reply_top(arg: str = ""):
@@ -259,33 +260,41 @@ async def reply_portfolio(arg: str = ""):
     if len(holdings) > len(shown):
         lines.append(f"… and {len(holdings) - len(shown)} more tokenized stocks.")
     lines.append(f"Total  {usd(r.get('total_value_usd'))}")
-    lines.append(f"Blended 24h  {pct(r.get('blended_24h_pct'))}")
+    d_usd, d_pct = card.change_24h(holdings, r)
+    if d_usd is not None:
+        sign = "+" if d_usd >= 0 else "-"
+        lines.append(f"24h  {sign}{usd(abs(d_usd))}  {pct(d_pct)}")
+    else:
+        lines.append(f"24h  {pct(r.get('blended_24h_pct'))}")
     if ignored:
         lines.append(f"Ignored {ignored} other token{'s' if ignored != 1 else ''} (not in the tokenized-stock universe).")
-    return _ok("\n".join(lines) + _foot())
+    photo = card.render_portfolio_card(r)
+    return _ok("\n".join(lines) + _foot(), photo=photo)
 
 
 HANDLERS = {"top": reply_top, "stock": reply_stock, "why": reply_why,
             "basket": reply_basket, "trade": reply_trade, "portfolio": reply_portfolio}
 
 
-async def handle_plain_text(user_id: int, text: str) -> tuple[str, list]:
+async def handle_plain_text(user_id: int, text: str) -> tuple[str, list, bytes | None]:
     """Same path as the Telegram text handler, without sending. Never returns empty text."""
     raw = (text or "").strip()
     if tools.is_solana_address(raw):
-        msg, buttons, _ = await reply_portfolio(raw)
-        return (msg or ERR), buttons or []
+        msg, buttons, _, photo = await reply_portfolio(raw)
+        return (msg or ERR), buttons or [], photo
     import agent
+    photo = None
     try:
-        reply, buttons = await agent.ask(user_id, text)
+        reply, buttons, photo = await agent.ask(user_id, text)
     except Exception:
         logging.exception("agent path raised")
-        reply, buttons = agent.FAIL, []
+        reply, buttons, photo = agent.FAIL, [], None
     if not (reply or "").strip():
         logging.warning("empty agent reply for %r", (text or "")[:80])
         reply = agent.FAIL
-    logging.info("handle_plain_text reply_len=%s buttons=%s", len(reply), len(buttons or []))
-    return reply, buttons or []
+    logging.info("handle_plain_text reply_len=%s buttons=%s photo=%s",
+                 len(reply), len(buttons or []), 0 if not photo else len(photo))
+    return reply, buttons or [], photo
 
 
 
@@ -294,8 +303,9 @@ def build_dispatcher():
     """Build the Bot and Dispatcher with all handlers. Used by polling and the webhook."""
     from aiogram import Bot, Dispatcher
     from aiogram.filters import Command, CommandObject
-    from aiogram.types import (ErrorEvent, InlineKeyboardButton, InlineKeyboardMarkup,
-                               KeyboardButton, LinkPreviewOptions, Message, ReplyKeyboardMarkup)
+    from aiogram.types import (BufferedInputFile, ErrorEvent, InlineKeyboardButton,
+                               InlineKeyboardMarkup, KeyboardButton, LinkPreviewOptions,
+                               Message, ReplyKeyboardMarkup)
 
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     if not token:
@@ -303,7 +313,7 @@ def build_dispatcher():
     bot, dp = Bot(token), Dispatcher()
     nopreview = LinkPreviewOptions(is_disabled=True)
 
-    async def send(m: Message, text: str, buttons=None, reply=None):
+    async def send(m: Message, text: str, buttons=None, reply=None, photo=None):
         if not (text or "").strip():
             logging.warning("send() got empty text; using fallback")
             text, buttons, reply = ERR, None, None
@@ -318,13 +328,22 @@ def build_dispatcher():
             )
         else:
             kb = None
-        logging.info("outgoing reply len=%s buttons=%s reply_kb=%s",
-                     len(text), len(buttons or []), len(reply or []))
+        logging.info("outgoing reply len=%s buttons=%s reply_kb=%s photo=%s",
+                     len(text), len(buttons or []), len(reply or []),
+                     0 if not photo else len(photo))
         try:
             await m.answer(text, reply_markup=kb, link_preview_options=nopreview)
         except Exception:
             logging.exception("send failed (len=%s)", len(text or ""))
             await m.answer(ERR, link_preview_options=nopreview)
+        if photo:
+            try:
+                await m.answer_photo(
+                    BufferedInputFile(photo, filename="xstocks-portfolio.png"),
+                    caption="My xStocks • 24h",
+                )
+            except Exception:
+                logging.exception("send_photo failed")
 
     example_kb = ReplyKeyboardMarkup(
         keyboard=[[KeyboardButton(text=q)] for q in EXAMPLES],
@@ -346,8 +365,8 @@ def build_dispatcher():
                 await m.bot.send_chat_action(m.chat.id, "typing")
             except Exception:
                 logging.warning("typing action failed", exc_info=True)
-            text, buttons, reply = await HANDLERS[name](command.args or "")
-            await send(m, text, buttons, reply)
+            text, buttons, reply, photo = await HANDLERS[name](command.args or "")
+            await send(m, text, buttons, reply, photo)
         return h
 
     for n in HANDLERS:
@@ -362,8 +381,8 @@ def build_dispatcher():
             await m.bot.send_chat_action(m.chat.id, "typing")
         except Exception:
             logging.warning("typing action failed", exc_info=True)
-        text, buttons = await handle_plain_text(m.from_user.id, m.text)
-        await send(m, text, buttons)
+        text, buttons, photo = await handle_plain_text(m.from_user.id, m.text)
+        await send(m, text, buttons, photo=photo)
 
     @dp.errors()
     async def _err(event: ErrorEvent):

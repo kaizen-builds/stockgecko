@@ -5,6 +5,7 @@ from urllib.parse import quote
 
 import httpx
 
+import card
 import coingecko as cg
 
 USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
@@ -370,6 +371,7 @@ async def portfolio(address: str) -> dict:
     pts = [(h["weight_pct"], h["change_24h_pct"]) for h in holdings if h.get("change_24h_pct") is not None]
     tw = sum(w for w, _ in pts)
     blended = sum(w * v for w, v in pts) / tw if tw else None
+    d_usd, d_pct = card.change_24h(holdings)
     return _out({
         "address": addr,
         "balances_source": "Solana mainnet",
@@ -377,6 +379,8 @@ async def portfolio(address: str) -> dict:
         "holdings": holdings,
         "total_value_usd": total,
         "blended_24h_pct": blended,
+        "change_24h_usd": d_usd,
+        "change_24h_pct": d_pct,
         "ignored_non_stock": ignored,
         "token_account_mints": len(bals),
     })

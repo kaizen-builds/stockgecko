@@ -7,6 +7,7 @@ import os
 import httpx
 
 import coingecko as _cg  # loads .env
+import card
 from tools import TOOL_SCHEMAS, run_tool
 
 SYSTEM = """You are StockGecko, a tokenized stock desk inside Telegram.
@@ -90,7 +91,16 @@ def _message_text(m: dict) -> str:
     return ""
 
 
-async def _ask_serv(key: str, uid: int, text: str, buttons: list) -> str:
+
+def _maybe_card(name: str, result: dict, photos: list) -> dict:
+    if name == "portfolio" and result and result.get("holdings"):
+        png = card.render_portfolio_card(result)
+        if png:
+            photos[:] = [png]
+    return result
+
+
+async def _ask_serv(key: str, uid: int, text: str, buttons: list, photos: list) -> str:
     tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
                                                "parameters": t["input_schema"]}} for t in TOOL_SCHEMAS]
     msgs = [{"role": "system", "content": SYSTEM}, *_history.get(uid, []), {"role": "user", "content": text}]
@@ -123,12 +133,12 @@ async def _ask_serv(key: str, uid: int, text: str, buttons: list) -> str:
                 except ValueError:
                     args = {}
                 name = (tc.get("function") or {}).get("name") or ""
-                res = _strip(await run_tool(name, args), buttons)
+                res = _strip(_maybe_card(name, await run_tool(name, args), photos), buttons)
                 msgs.append({"role": "tool", "tool_call_id": tc.get("id") or "", "content": json.dumps(res)})
     return "I couldn't finish that. Try a command like /stock NVDA."
 
 
-async def _ask_anthropic(key: str, uid: int, text: str, buttons: list) -> str:
+async def _ask_anthropic(key: str, uid: int, text: str, buttons: list, photos: list) -> str:
     from anthropic import AsyncAnthropic
     client = AsyncAnthropic(api_key=key)
     model = os.getenv("LLM_MODEL", "claude-sonnet-5-5")
@@ -143,33 +153,36 @@ async def _ask_anthropic(key: str, uid: int, text: str, buttons: list) -> str:
         results = []
         for b in resp.content:
             if b.type == "tool_use":
-                res = _strip(await run_tool(b.name, b.input), buttons)
+                res = _strip(_maybe_card(b.name, await run_tool(b.name, b.input), photos), buttons)
                 results.append({"type": "tool_result", "tool_use_id": b.id, "content": json.dumps(res)})
         msgs.append({"role": "user", "content": results})
     return "I couldn't finish that. Try a command like /stock NVDA."
 
 
-async def ask(user_id: int, text: str) -> tuple[str, list]:
+async def ask(user_id: int, text: str) -> tuple[str, list, bytes | None]:
     serv = os.getenv("SERV_API_KEY", "").strip()
     ant = os.getenv("ANTHROPIC_API_KEY", "").strip()
     if not serv and not ant:
-        return NO_LLM, []
+        return NO_LLM, [], None
     buttons: list = []
+    photos: list = []
     try:
-        reply = await (_ask_serv(serv, user_id, text, buttons) if serv
-                       else _ask_anthropic(ant, user_id, text, buttons))
+        reply = await (_ask_serv(serv, user_id, text, buttons, photos) if serv
+                       else _ask_anthropic(ant, user_id, text, buttons, photos))
     except Exception:
         logging.exception("agent.ask failed for user_id=%s", user_id)
-        return FAIL, []
+        return FAIL, [], None
     reply = (reply or "").strip() or FAIL
     note = _cg.stale_note()
     if note and note.lower() not in reply.lower():
         reply = reply.rstrip() + "\n" + note
-    logging.info("agent.ask reply_len=%s buttons=%s", len(reply), len(buttons))
+    photo = photos[-1] if photos else None
+    logging.info("agent.ask reply_len=%s buttons=%s photo=%s",
+                 len(reply), len(buttons), 0 if not photo else len(photo))
     _remember(user_id, text, reply)
     seen, out = set(), []
     for b in buttons:
         if b[1] not in seen:
             seen.add(b[1])
             out.append(b)
-    return reply, out[:MAX_BUTTONS]
+    return reply, out[:MAX_BUTTONS], photo
