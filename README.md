@@ -1,0 +1,39 @@
+# StockGecko
+
+A Telegram bot for researching and trading tokenized stocks on Solana. CoinGecko is the only source of market numbers.
+
+## Features
+- `/top [24h|7d|30d]` top 5 gainers
+- `/stock TICKER` price, 24h/7d/30d change, market cap, volume, plus swap buttons
+- `/why TICKER` compares a stock's 24h move with the average of the whole universe and says **stock-specific** or **sector-wide** (stock-specific when it is 2+ points from the average)
+- `/basket T1 T2 T3 [usd]` equal-weight basket with blended performance and per-leg Jupiter links
+- `/trade TICKER [usd]` Jupiter and Phantom swap links; with an amount it also fetches a Jupiter quote and warns when it differs from the CoinGecko price by more than 2%
+- Plain-English questions via an LLM (optional). All slash commands work with no LLM key.
+
+## How the CoinGecko API is used
+All CoinGecko calls live in `coingecko.py` (cached, one retry on HTTP 429):
+- `GET /coins/categories/list` used once to confirm the category slug (`xstocks-ecosystem` = "BackedFi xStocks Ecosystem")
+- `GET /coins/markets` (category, `price_change_percentage=24h,7d,30d`) builds the stock universe
+- `GET /coins/{id}` finds the Solana mint and decimals (cached 24h)
+
+Every price, percent, market cap and volume shown comes from these calls in the same request. The only derived figure is the Jupiter quote gap in `/trade`, labelled as a Jupiter quote.
+
+## How Solana is used
+Tokenized stocks (xStocks) are SPL tokens. The bot looks up each token's Solana mint on CoinGecko and builds `https://jup.ag/swap/USDC-<mint>` and a Phantom deep link. It optionally reads a public Jupiter quote (`lite-api.jup.ag/swap/v1/quote`, USDC to token) for the price check. The bot never holds keys, never signs, and never moves funds: the swap happens in the user's own wallet.
+
+## Run
+```
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env   # fill in values
+python bot.py
+```
+Keys: `TELEGRAM_BOT_TOKEN` (from @BotFather), `COINGECKO_API_KEY` + `COINGECKO_PLAN=demo` (free demo key). Without a CoinGecko key the bot uses the public endpoint (rate limited; local testing only).
+Optional chat: `SERV_API_KEY` (OpenServ, OpenAI-compatible) or `ANTHROPIC_API_KEY` (`LLM_MODEL`, default `claude-sonnet-5-5`).
+`STOCK_CATEGORIES` is a comma-separated list of CoinGecko category ids.
+
+## Deploy
+It is a long-polling worker (no web port). Any free worker host works: Railway, Render (background worker) or Fly.io. Start command `python bot.py` (see `Procfile`); set the env vars above in the host's dashboard. Run only one instance per bot token.
+
+## Safety
+No secrets in the repo (`.env` is gitignored). Not financial advice.

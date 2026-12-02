@@ -1,0 +1,193 @@
+"""StockGecko Telegram bot (aiogram 3, long polling). The bot never holds keys or signs."""
+import asyncio
+import logging
+import os
+
+import coingecko  # loads .env
+import tools
+
+FOOT = "Data: CoinGecko (coingecko.com)"
+NFA = "Not financial advice."
+ERR = "Something went wrong fetching data. Try again in a moment."
+
+HELP = (
+    "StockGecko: research tokenized stocks on Solana.\n\n"
+    "/top [24h|7d|30d] - top 5 gainers\n"
+    "/stock TICKER - price, changes, market cap, volume\n"
+    "/why TICKER - is the move stock-specific or sector-wide?\n"
+    "/basket T1 T2 T3 [usd] - equal-weight basket\n"
+    "/trade TICKER [usd] - Jupiter and Phantom swap links\n\n"
+    "Or just ask in plain English (needs an AI key on the server).\n"
+    "Swap links only; this bot never holds funds or signs anything."
+)
+
+
+def usd(v) -> str:
+    if v is None:
+        return "n/a"
+    return f"${v:,.2f}" if abs(v) >= 1 else f"${v:.6g}"
+
+
+def pct(v) -> str:
+    return "n/a" if v is None else f"{v:+.2f}%"
+
+
+def big(v) -> str:
+    if v is None:
+        return "n/a"
+    for div, suf in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
+        if abs(v) >= div:
+            return f"${v / div:.2f}{suf}"
+    return f"${v:,.2f}"
+
+
+def _num(tok: str):
+    try:
+        return float(tok)
+    except ValueError:
+        return None
+
+
+async def reply_top(arg: str = ""):
+    period = (arg.strip().lower() or "24h")
+    if period not in ("24h", "7d", "30d"):
+        return "Usage: /top [24h|7d|30d]", []
+    r = await tools.top_stocks(period, 5, "gainers")
+    if "error" in r:
+        return r["error"], []
+    lines = [f"Top 5 tokenized stocks, {period} gainers:"]
+    for i, s in enumerate(r["stocks"], 1):
+        lines.append(f"{i}. {s['ticker']}  {usd(s['price_usd'])}  {pct(s[tools.PERIOD_KEY[period]])}")
+    return "\n".join(lines) + f"\n\n{FOOT}", []
+
+
+async def reply_stock(arg: str = ""):
+    if not arg.strip():
+        return "Usage: /stock TICKER (e.g. /stock NVDA)", []
+    s = await tools.lookup_stock(arg.split()[0])
+    if "error" in s:
+        return s["error"], []
+    text = (f"{s['ticker']} ({s['name']})\nPrice: {usd(s['price_usd'])}\n"
+            f"24h: {pct(s['change_24h_pct'])}   7d: {pct(s['change_7d_pct'])}   30d: {pct(s['change_30d_pct'])}\n"
+            f"Market cap: {big(s['market_cap_usd'])}\nVolume 24h: {big(s['volume_24h_usd'])}\n"
+            f"{s['coingecko_url']}\n\n{FOOT}")
+    t = await tools.trade_link(s["ticker"])
+    return text, t.get("buttons", [])
+
+
+async def reply_why(arg: str = ""):
+    if not arg.strip():
+        return "Usage: /why TICKER (e.g. /why NVDA)", []
+    w = await tools.why(arg.split()[0])
+    if "error" in w:
+        return w["error"], []
+    return (f"{w['ticker']} 24h: {pct(w['change_24h_pct'])}\n"
+            f"Universe average 24h: {pct(w['universe_avg_24h_pct'])} ({w['universe_size']} stocks)\n"
+            f"Verdict: {w['verdict']}\n({w['rule']})\n\n{FOOT}"), []
+
+
+async def reply_basket(arg: str = ""):
+    toks = arg.replace(",", " ").split()
+    amount = None
+    if toks and _num(toks[-1]) is not None:
+        amount = _num(toks.pop())
+    if not toks:
+        return "Usage: /basket T1 T2 T3 [usd] (e.g. /basket NVDA AAPL TSLA 100)", []
+    b = await tools.build_basket(toks, None, amount)
+    if "error" in b:
+        return b["error"], []
+    lines = ["Basket (equal weight):"]
+    for l in b["legs"]:
+        row = f"{l['ticker']} {l['weight_pct']:.1f}%  {usd(l['price_usd'])}  24h {pct(l['change_24h_pct'])}"
+        if amount:
+            row += f"  ~{usd(l['usd'])} = {l['approx_units']:.4g} units"
+        lines.append(row)
+    bl = b["blended"]
+    lines.append(f"Blended: 24h {pct(bl['24h'])}, 7d {pct(bl['7d'])}, 30d {pct(bl['30d'])}")
+    if b["not_found"]:
+        lines.append("Not found: " + ", ".join(b["not_found"]))
+    return "\n".join(lines) + f"\n\n{FOOT}\n{NFA}", b["buttons"]
+
+
+async def reply_trade(arg: str = ""):
+    toks = arg.replace(",", " ").split()
+    if not toks:
+        return "Usage: /trade TICKER [usd] (e.g. /trade TSLA 50)", []
+    amount = _num(toks[1]) if len(toks) > 1 else None
+    t = await tools.trade_link(toks[0], amount)
+    if "error" in t:
+        return t["error"], []
+    lines = [f"Trade {t['ticker']} (CoinGecko price {usd(t['price_usd'])})"]
+    j = t.get("jupiter")
+    if j:
+        if "error" in j:
+            lines.append(j["error"])
+        else:
+            lines.append(f"Jupiter quote for {usd(t['amount_usd'])}: {usd(j['jupiter_price_usd'])} per token "
+                         f"({pct(j['price_gap_pct'])} vs CoinGecko)")
+            if j.get("warning"):
+                lines.append("WARNING: " + j["warning"])
+    lines.append("Swap happens in your own wallet; this bot never signs.")
+    return "\n".join(lines) + f"\n\n{FOOT}\n{NFA}", t["buttons"]
+
+
+HANDLERS = {"top": reply_top, "stock": reply_stock, "why": reply_why,
+            "basket": reply_basket, "trade": reply_trade}
+
+
+async def main() -> None:
+    from aiogram import Bot, Dispatcher
+    from aiogram.filters import Command, CommandObject
+    from aiogram.types import (ErrorEvent, InlineKeyboardButton, InlineKeyboardMarkup,
+                               LinkPreviewOptions, Message)
+
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    if not token:
+        raise SystemExit("TELEGRAM_BOT_TOKEN is not set (see .env.example)")
+    logging.basicConfig(level=logging.INFO)
+    bot, dp = Bot(token), Dispatcher()
+    nopreview = LinkPreviewOptions(is_disabled=True)
+
+    async def send(m: Message, text: str, buttons):
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=l, url=u)] for l, u in buttons]) \
+            if buttons else None
+        await m.answer(text, reply_markup=kb, link_preview_options=nopreview)
+
+    @dp.message(Command("start", "help"))
+    async def _help(m: Message):
+        await send(m, HELP, [])
+
+    def mk(name):
+        async def h(m: Message, command: CommandObject):
+            await m.bot.send_chat_action(m.chat.id, "typing")
+            text, buttons = await HANDLERS[name](command.args or "")
+            await send(m, text, buttons)
+        return h
+
+    for n in HANDLERS:
+        dp.message.register(mk(n), Command(n))
+
+    @dp.message()
+    async def _text(m: Message):
+        if not m.text or m.text.startswith("/"):
+            return
+        await m.bot.send_chat_action(m.chat.id, "typing")
+        import agent  # lazy
+        text, buttons = await agent.ask(m.from_user.id, m.text)
+        await send(m, text, buttons)
+
+    @dp.errors()
+    async def _err(event: ErrorEvent):
+        logging.exception("handler error", exc_info=event.exception)
+        msg = event.update.message
+        if msg:
+            await msg.answer(ERR)
+        return True
+
+    me = await bot.get_me()
+    logging.info("polling as @%s", me.username)
+    await dp.start_polling(bot)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
