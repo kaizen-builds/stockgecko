@@ -226,6 +226,23 @@ HANDLERS = {"top": reply_top, "stock": reply_stock, "why": reply_why,
             "basket": reply_basket, "trade": reply_trade}
 
 
+async def handle_plain_text(user_id: int, text: str) -> tuple[str, list]:
+    """Same path as the Telegram text handler, without sending. Never returns empty text."""
+    import agent
+    try:
+        reply, buttons = await agent.ask(user_id, text)
+    except Exception:
+        logging.exception("agent path raised")
+        reply, buttons = agent.FAIL, []
+    if not (reply or "").strip():
+        logging.warning("empty agent reply for %r", (text or "")[:80])
+        reply = agent.FAIL
+    logging.info("handle_plain_text reply_len=%s buttons=%s", len(reply), len(buttons or []))
+    return reply, buttons or []
+
+
+
+
 async def main() -> None:
     from aiogram import Bot, Dispatcher
     from aiogram.filters import Command, CommandObject
@@ -240,6 +257,9 @@ async def main() -> None:
     nopreview = LinkPreviewOptions(is_disabled=True)
 
     async def send(m: Message, text: str, buttons=None, reply=None):
+        if not (text or "").strip():
+            logging.warning("send() got empty text; using fallback")
+            text, buttons, reply = ERR, None, None
         if reply:
             kb = ReplyKeyboardMarkup(
                 keyboard=[[KeyboardButton(text=label)] for label in reply],
@@ -251,7 +271,13 @@ async def main() -> None:
             )
         else:
             kb = None
-        await m.answer(text, reply_markup=kb, link_preview_options=nopreview)
+        logging.info("outgoing reply len=%s buttons=%s reply_kb=%s",
+                     len(text), len(buttons or []), len(reply or []))
+        try:
+            await m.answer(text, reply_markup=kb, link_preview_options=nopreview)
+        except Exception:
+            logging.exception("send failed (len=%s)", len(text or ""))
+            await m.answer(ERR, link_preview_options=nopreview)
 
     example_kb = ReplyKeyboardMarkup(
         keyboard=[[KeyboardButton(text=q)] for q in EXAMPLES],
@@ -280,10 +306,18 @@ async def main() -> None:
     @dp.message()
     async def _text(m: Message):
         if not m.text or m.text.startswith("/"):
+            logging.info("text handler skip: %r", (m.text or "")[:80])
             return
         await m.bot.send_chat_action(m.chat.id, "typing")
         import agent  # lazy
-        text, buttons = await agent.ask(m.from_user.id, m.text)
+        try:
+            text, buttons = await agent.ask(m.from_user.id, m.text)
+        except Exception:
+            logging.exception("agent path raised")
+            text, buttons = agent.FAIL, []
+        if not (text or "").strip():
+            logging.warning("empty agent reply for %r", m.text[:80])
+            text = agent.FAIL
         await send(m, text, buttons)
 
     @dp.errors()

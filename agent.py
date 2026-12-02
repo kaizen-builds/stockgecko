@@ -1,6 +1,7 @@
 """Natural-language layer. Serv (OpenAI-compatible, via httpx) if SERV_API_KEY is set,
 else Anthropic if ANTHROPIC_API_KEY is set, else a pointer to the slash commands."""
 import json
+import logging
 import os
 
 import httpx
@@ -53,6 +54,9 @@ def _remember(uid: int, user: str, reply: str) -> None:
     _history[uid] = h[-8:]
 
 
+EMPTY = "I couldn't put that into words. Try /stock NVDA or /help."
+
+
 def _strip(result: dict, buttons: list) -> dict:
     b = result.pop("buttons", None)
     if b:
@@ -60,29 +64,62 @@ def _strip(result: dict, buttons: list) -> dict:
     return result
 
 
+def _message_text(m: dict) -> str:
+    """Pull visible text out of a chat-completion message (string or content parts)."""
+    c = m.get("content")
+    if isinstance(c, str) and c.strip():
+        return c.strip()
+    if isinstance(c, list):
+        parts = []
+        for p in c:
+            if isinstance(p, str):
+                parts.append(p)
+            elif isinstance(p, dict):
+                txt = p.get("text") or p.get("content") or ""
+                if p.get("type") in (None, "text", "output_text") and txt:
+                    parts.append(txt)
+        if "".join(parts).strip():
+            return "".join(parts).strip()
+    if m.get("refusal"):
+        return str(m["refusal"]).strip()
+    return ""
+
+
 async def _ask_serv(key: str, uid: int, text: str, buttons: list) -> str:
     tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
                                                "parameters": t["input_schema"]}} for t in TOOL_SCHEMAS]
     msgs = [{"role": "system", "content": SYSTEM}, *_history.get(uid, []), {"role": "user", "content": text}]
     async with httpx.AsyncClient(timeout=60) as c:
-        for _ in range(5):
+        for step in range(5):
             r = await c.post(f"{SERV_BASE}/chat/completions",
                              headers={"Authorization": f"Bearer {key}"},
                              json={"model": SERV_MODEL, "messages": msgs, "tools": tools,
-                                   "max_completion_tokens": 600})
+                                   "max_completion_tokens": 800})
             r.raise_for_status()
-            m = r.json()["choices"][0]["message"]
-            calls = m.get("tool_calls")
+            body = r.json()
+            ch = (body.get("choices") or [None])[0] or {}
+            m = ch.get("message") or {}
+            calls = m.get("tool_calls") or []
+            visible = _message_text(m)
+            logging.info(
+                "serv step=%s finish=%s calls=%s content_len=%s content_type=%s",
+                step, ch.get("finish_reason"), len(calls), len(visible), type(m.get("content")).__name__,
+            )
             if not calls:
-                return (m.get("content") or "").strip()
-            msgs.append({"role": "assistant", "content": m.get("content"), "tool_calls": calls})
+                if not visible:
+                    logging.warning("serv returned no text and no tool calls (finish=%s)", ch.get("finish_reason"))
+                    return EMPTY
+                return visible
+            msgs.append({"role": "assistant", "content": m.get("content") or visible or None,
+                         "tool_calls": calls})
             for tc in calls:
                 try:
-                    args = json.loads(tc["function"]["arguments"] or "{}")
+                    args = json.loads((tc.get("function") or {}).get("arguments") or "{}")
                 except ValueError:
                     args = {}
-                res = _strip(await run_tool(tc["function"]["name"], args), buttons)
-                msgs.append({"role": "tool", "tool_call_id": tc["id"], "content": json.dumps(res)})
+                name = (tc.get("function") or {}).get("name") or ""
+                res = _strip(await run_tool(name, args), buttons)
+                msgs.append({"role": "tool", "tool_call_id": tc.get("id") or "", "content": json.dumps(res)})
     return "I couldn't finish that. Try a command like /stock NVDA."
 
 
@@ -95,7 +132,8 @@ async def _ask_anthropic(key: str, uid: int, text: str, buttons: list) -> str:
         resp = await client.messages.create(model=model, max_tokens=600, system=SYSTEM,
                                             tools=TOOL_SCHEMAS, messages=msgs)
         if resp.stop_reason != "tool_use":
-            return "".join(b.text for b in resp.content if b.type == "text").strip()
+            visible = "".join(b.text for b in resp.content if b.type == "text").strip()
+            return visible or EMPTY
         msgs.append({"role": "assistant", "content": resp.content})
         results = []
         for b in resp.content:
@@ -115,13 +153,14 @@ async def ask(user_id: int, text: str) -> tuple[str, list]:
     try:
         reply = await (_ask_serv(serv, user_id, text, buttons) if serv
                        else _ask_anthropic(ant, user_id, text, buttons))
-    except Exception as e:
-        print(f"agent error: {type(e).__name__}", flush=True)
+    except Exception:
+        logging.exception("agent.ask failed for user_id=%s", user_id)
         return FAIL, []
-    reply = reply or FAIL
+    reply = (reply or "").strip() or FAIL
     note = _cg.stale_note()
-    if note and note.lower() not in (reply or "").lower():
+    if note and note.lower() not in reply.lower():
         reply = reply.rstrip() + "\n" + note
+    logging.info("agent.ask reply_len=%s buttons=%s", len(reply), len(buttons))
     _remember(user_id, text, reply)
     seen, out = set(), []
     for b in buttons:
