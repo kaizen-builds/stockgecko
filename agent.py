@@ -36,10 +36,15 @@ short reason in your own words, from these numbers only
 
 Coverage ("how many stocks", "what can I trade", or similar):
 - Call universe_stats and answer with the live count. If mint figures are only partial, say so; do not guess the rest.
+
+Portfolio (a Solana address, "what's in this wallet", or similar):
+- Call portfolio with the address. Never invent balances, units, or values.
+- Units come from Solana; prices and values from CoinGecko. Say that.
+- Mention ignored non-stock tokens when the tool reports them.
 """
 
 NO_LLM = ("I can't chat without an AI key, but the commands work: "
-          "/top, /stock TICKER, /basket T1 T2 T3 [usd], /trade TICKER [usd], /why TICKER. See /help.")
+          "/top, /stock TICKER, /basket T1 T2 T3 [usd], /trade TICKER [usd], /why TICKER, /portfolio ADDRESS. See /help.")
 FAIL = "The assistant is unavailable right now. Try a command like /top or /stock NVDA (see /help)."
 
 SERV_BASE = os.getenv("SERV_BASE_URL", "https://inference-api.openserv.ai/v1").rstrip("/")

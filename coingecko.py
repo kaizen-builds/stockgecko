@@ -96,7 +96,8 @@ def stale_note() -> str | None:
     return f"Data may be up to {mins} min old."
 
 
-async def _request(path: str, params: dict, backoffs: tuple[int, ...] = RETRY_BACKOFF):
+async def _request(path: str, params: dict, backoffs: tuple[int, ...] = RETRY_BACKOFF,
+                   timeout: float = 20):
     """GET with a cooldown and longer 429 backoff. Raises on failure."""
     global _client, _cooldown_until
     now = time.time()
@@ -105,14 +106,14 @@ async def _request(path: str, params: dict, backoffs: tuple[int, ...] = RETRY_BA
     base, headers = _config()
     if _client is None:
         _client = httpx.AsyncClient(timeout=20)
-    r = await _client.get(base + path, params=params, headers=headers)
+    r = await _client.get(base + path, params=params, headers=headers, timeout=timeout)
     if r.status_code != 429:
         r.raise_for_status()
         return r.json()
     for wait in backoffs:
         _cooldown_until = time.time() + wait
         await asyncio.sleep(wait)
-        r = await _client.get(base + path, params=params, headers=headers)
+        r = await _client.get(base + path, params=params, headers=headers, timeout=timeout)
         if r.status_code != 429:
             r.raise_for_status()
             return r.json()
@@ -121,7 +122,8 @@ async def _request(path: str, params: dict, backoffs: tuple[int, ...] = RETRY_BA
 
 
 async def _get(path: str, params: dict | None = None, ttl: int = 60,
-               stale_ok: bool = True, backoffs: tuple[int, ...] | None = None):
+               stale_ok: bool = True, backoffs: tuple[int, ...] | None = None,
+               timeout: float = 20):
     params = params or {}
     ck = (path, tuple(sorted(params.items())))
     now = time.time()
@@ -136,7 +138,7 @@ async def _get(path: str, params: dict | None = None, ttl: int = 60,
             (RETRY_BACKOFF[0],) if (stale_ok and hit) else RETRY_BACKOFF
         )
         try:
-            data = await _request(path, params, waits)
+            data = await _request(path, params, waits, timeout=timeout)
         except Exception:
             if stale_ok and hit:
                 return hit["data"]
@@ -301,3 +303,35 @@ def mint_coverage(coin_ids) -> dict:
 async def solana_mint(coin_id: str) -> str | None:
     t = await solana_token(coin_id)
     return t[0] if t else None
+
+
+async def universe_mint_map() -> dict[str, dict]:
+    """Solana mint -> universe stock. Prefers one /coins/list?include_platform=true (cached 24h)."""
+    uni = await universe()
+    ids = {s["id"] for s in uni}
+    missing = [s for s in uni if not _mint_fresh(_mints.get(s["id"]))]
+    if missing:
+        try:
+            rows = await _get("/coins/list", {"include_platform": "true"},
+                              ttl=MINT_TTL, stale_ok=True, timeout=60)
+            by_id = {r.get("id"): r for r in rows if r.get("id") in ids}
+            ts = time.time()
+            for s in uni:
+                r = by_id.get(s["id"])
+                if r is None:
+                    continue
+                mint = (r.get("platforms") or {}).get("solana") or None
+                if isinstance(mint, str):
+                    mint = mint.strip() or None
+                prev = _mints.get(s["id"]) or {}
+                _mints[s["id"]] = {"mint": mint, "decimals": prev.get("decimals"), "ts": ts}
+            _save_mints()
+        except Exception as e:
+            print(f"coins/list mint map failed: {type(e).__name__}", flush=True)
+    mapping: dict[str, dict] = {}
+    for s in uni:
+        row = _mints.get(s["id"])
+        mint = (row or {}).get("mint")
+        if mint:
+            mapping[mint] = s
+    return mapping

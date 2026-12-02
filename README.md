@@ -21,11 +21,12 @@ All CoinGecko calls live in `coingecko.py`. The stock universe is cached for 90 
 - `GET /coins/categories/list` used once to confirm the category slug (`xstocks-ecosystem` = "BackedFi xStocks Ecosystem")
 - `GET /coins/markets` (category, `price_change_percentage=24h,7d,30d`) builds the stock universe
 - `GET /coins/{id}` finds the Solana mint and decimals (cached 24h, also written to `mint_cache.json` so restarts don't re-fetch)
+- `GET /coins/list?include_platform=true` (cached 24h) builds a mint→stock map for the whole universe in one call, used by `/portfolio`
 
 Every price, percent, market cap and volume shown comes from these calls in the same request. The only derived figure is the Jupiter quote gap in `/trade`, labelled as a Jupiter quote.
 
 ## How Solana is used
-Tokenized stocks (xStocks) are SPL tokens. The bot looks up each token's Solana mint on CoinGecko and builds `https://jup.ag/swap/USDC-<mint>` and a Phantom deep link. It optionally reads a public Jupiter quote (`lite-api.jup.ag/swap/v1/quote`, USDC to token) for the price check. The bot never holds keys, never signs, and never moves funds: the swap happens in the user's own wallet.
+Tokenized stocks (xStocks) are SPL tokens. The bot looks up each token's Solana mint on CoinGecko and builds `https://jup.ag/swap/USDC-<mint>` and a Phantom deep link. It optionally reads a public Jupiter quote (`lite-api.jup.ag/swap/v1/quote`, USDC to token) for the price check. The bot never holds keys, never signs, and never moves funds: the swap happens in the user's own wallet. `/portfolio <address>` is read-only: it calls Solana mainnet RPC (`getTokenAccountsByOwner` on the Token and Token-2022 programs, jsonParsed) using `SOLANA_RPC_URL` or `https://api.mainnet-beta.solana.com`, matches mints to the CoinGecko universe, and values holdings with CoinGecko prices. Pasting a bare Solana address does the same thing.
 
 ## Run
 ```

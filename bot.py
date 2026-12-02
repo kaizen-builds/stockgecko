@@ -35,7 +35,7 @@ HELP = (
     "/stock TICKER — price, changes, market cap, volume\n"
     "/why TICKER — stock-specific or sector-wide\n"
     "/basket T1 T2 T3 [usd] — a mix, with swap links\n"
-    "/trade TICKER [usd] — a ready-to-sign Jupiter or Phantom link\n\n"
+    "/trade TICKER [usd] — a ready-to-sign Jupiter or Phantom link\n""/portfolio ADDRESS — tokenized-stock holdings in a wallet (read-only)\n\n"
     "Try asking:\n"
     + "\n".join(EXAMPLES)
     + "\n\nYou always sign in your own wallet. This desk never holds funds or signs for you."
@@ -54,7 +54,7 @@ BOT_DESCRIPTION = (
     "Why is NVDA moving today?\n"
     "Build me a $100 mix of NVDA, AAPL, TSLA\n"
     "Top gainers this week\n\n"
-    "Commands: /top, /stock, /why, /basket, /trade\n\n"
+    "Commands: /top, /stock, /why, /basket, /trade, /portfolio\n\n"
     "This bot never holds funds or signs for you. Not financial advice."
 )
 
@@ -66,6 +66,7 @@ BOT_COMMANDS = [
     ("why", "Stock-specific or sector-wide?"),
     ("basket", "Build a mix with swap links"),
     ("trade", "Get a ready-to-sign swap link"),
+    ("portfolio", "Read tokenized stocks in a wallet"),
 ]
 
 
@@ -222,12 +223,58 @@ async def reply_trade(arg: str = ""):
     return _ok("\n".join(lines) + _foot(NFA), t["buttons"])
 
 
+def _fmt_units(v) -> str:
+    if v is None:
+        return "n/a"
+    if abs(v) >= 100:
+        return f"{v:,.2f}"
+    if abs(v) >= 1:
+        return f"{v:,.4f}".rstrip("0").rstrip(".")
+    return f"{v:.6g}"
+
+
+async def reply_portfolio(arg: str = ""):
+    addr = (arg or "").strip().split()[0] if (arg or "").strip() else ""
+    if not addr:
+        return _ok("Usage: /portfolio <solana_address>\nOr just paste a Solana wallet address.")
+    r = await tools.portfolio(addr)
+    if "error" in r:
+        usage = r.get("usage")
+        return _ok(r["error"] + (f"\n{usage}" if usage else ""))
+    holdings = r.get("holdings") or []
+    ignored = r.get("ignored_non_stock") or 0
+    if not holdings:
+        lines = ["No tokenized stocks in this wallet."]
+        if ignored:
+            lines.append(f"Ignored {ignored} other token{'s' if ignored != 1 else ''} (not in the tokenized-stock universe).")
+        lines.append("Balances: Solana mainnet. Values: CoinGecko.")
+        return _ok("\n".join(lines) + _foot())
+    lines = ["Portfolio — balances from Solana, values from CoinGecko:"]
+    shown = holdings[:15]
+    for h in shown:
+        lines.append(
+            f"{h['ticker']}  {_fmt_units(h['units'])}  {usd(h['value_usd'])}  "
+            f"24h {pct(h['change_24h_pct'])}  {h['weight_pct']:.1f}%"
+        )
+    if len(holdings) > len(shown):
+        lines.append(f"… and {len(holdings) - len(shown)} more tokenized stocks.")
+    lines.append(f"Total  {usd(r.get('total_value_usd'))}")
+    lines.append(f"Blended 24h  {pct(r.get('blended_24h_pct'))}")
+    if ignored:
+        lines.append(f"Ignored {ignored} other token{'s' if ignored != 1 else ''} (not in the tokenized-stock universe).")
+    return _ok("\n".join(lines) + _foot())
+
+
 HANDLERS = {"top": reply_top, "stock": reply_stock, "why": reply_why,
-            "basket": reply_basket, "trade": reply_trade}
+            "basket": reply_basket, "trade": reply_trade, "portfolio": reply_portfolio}
 
 
 async def handle_plain_text(user_id: int, text: str) -> tuple[str, list]:
     """Same path as the Telegram text handler, without sending. Never returns empty text."""
+    raw = (text or "").strip()
+    if tools.is_solana_address(raw):
+        msg, buttons, _ = await reply_portfolio(raw)
+        return (msg or ERR), buttons or []
     import agent
     try:
         reply, buttons = await agent.ask(user_id, text)
@@ -309,15 +356,7 @@ async def main() -> None:
             logging.info("text handler skip: %r", (m.text or "")[:80])
             return
         await m.bot.send_chat_action(m.chat.id, "typing")
-        import agent  # lazy
-        try:
-            text, buttons = await agent.ask(m.from_user.id, m.text)
-        except Exception:
-            logging.exception("agent path raised")
-            text, buttons = agent.FAIL, []
-        if not (text or "").strip():
-            logging.warning("empty agent reply for %r", m.text[:80])
-            text = agent.FAIL
+        text, buttons = await handle_plain_text(m.from_user.id, m.text)
         await send(m, text, buttons)
 
     @dp.errors()

@@ -1,5 +1,6 @@
 """Agent tools. All return plain dicts; every result carries source."""
 import os
+import asyncio
 from urllib.parse import quote
 
 import httpx
@@ -245,6 +246,142 @@ async def universe_stats() -> dict:
     })
 
 
+TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+DEFAULT_RPC = "https://api.mainnet-beta.solana.com"
+_B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+_B58_INDEX = {c: i for i, c in enumerate(_B58)}
+
+
+def is_solana_address(text: str) -> bool:
+    """True if text is a base58 Solana pubkey (32 bytes)."""
+    s = (text or "").strip()
+    if not (32 <= len(s) <= 44):
+        return False
+    n = 0
+    try:
+        for ch in s:
+            n = n * 58 + _B58_INDEX[ch]
+    except KeyError:
+        return False
+    if n == 0:
+        raw = b""
+    elif n.bit_length() > 256:
+        return False
+    else:
+        raw = n.to_bytes((n.bit_length() + 7) // 8, "big")
+    pad = len(s) - len(s.lstrip("1"))
+    return len(b"\x00" * pad + raw) == 32
+
+
+def _rpc_url() -> str:
+    return os.getenv("SOLANA_RPC_URL", "").strip() or DEFAULT_RPC
+
+
+async def _rpc(method: str, params: list):
+    url = _rpc_url()
+    payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+    last = None
+    async with httpx.AsyncClient(timeout=30) as c:
+        for i, wait in enumerate((0, 2, 5)):
+            if wait:
+                await asyncio.sleep(wait)
+            r = await c.post(url, json=payload)
+            if r.status_code == 429:
+                last = r
+                continue
+            r.raise_for_status()
+            data = r.json()
+            if data.get("error"):
+                msg = data["error"]
+                if isinstance(msg, dict):
+                    msg = msg.get("message") or str(msg)
+                raise RuntimeError(str(msg))
+            return data.get("result")
+    if last is not None:
+        last.raise_for_status()
+    raise RuntimeError("Solana RPC failed")
+
+
+async def _spl_balances(address: str) -> dict[str, float]:
+    """mint -> ui units, summing both Token and Token-2022 accounts.
+
+    If one program call fails, still return the other. Raise only if both fail.
+    """
+    bals: dict[str, float] = {}
+    errors: list[str] = []
+    for program in (TOKEN_PROGRAM, TOKEN_2022_PROGRAM):
+        try:
+            result = await _rpc(
+                "getTokenAccountsByOwner",
+                [address, {"programId": program}, {"encoding": "jsonParsed"}],
+            )
+        except Exception as e:
+            errors.append(f"{program[:6]}…: {e}")
+            continue
+        for acc in (result or {}).get("value") or []:
+            info = (((acc.get("account") or {}).get("data") or {}).get("parsed") or {}).get("info") or {}
+            mint = info.get("mint")
+            ta = info.get("tokenAmount") or {}
+            units = ta.get("uiAmount")
+            if units is None:
+                try:
+                    units = int(ta.get("amount") or 0) / (10 ** int(ta.get("decimals") or 0))
+                except (TypeError, ValueError, ZeroDivisionError):
+                    units = 0
+            if not mint or not units:
+                continue
+            bals[mint] = bals.get(mint, 0.0) + float(units)
+    if not bals and errors:
+        raise RuntimeError("; ".join(errors))
+    return bals
+
+
+async def portfolio(address: str) -> dict:
+    """Read-only tokenized-stock holdings for a Solana address."""
+    addr = (address or "").strip()
+    if not is_solana_address(addr):
+        return _out({"error": "That doesn't look like a Solana address",
+                     "usage": "/portfolio <solana_address>"})
+    try:
+        bals = await _spl_balances(addr)
+    except Exception as e:
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        if status == 429 or "429" in str(e):
+            return _out({"error": "Solana RPC is rate-limiting right now. Try again in a moment."})
+        return _out({"error": f"Solana request failed: {e}"})
+    mint_map = await cg.universe_mint_map()
+    holdings, ignored = [], 0
+    for mint, units in bals.items():
+        s = mint_map.get(mint)
+        if not s or s.get("price_usd") is None:
+            ignored += 1
+            continue
+        value = units * s["price_usd"]
+        holdings.append({
+            "ticker": s["ticker"], "name": s["name"], "mint": mint,
+            "units": units, "price_usd": s["price_usd"], "value_usd": value,
+            "change_24h_pct": s["change_24h_pct"],
+        })
+    holdings.sort(key=lambda h: h["value_usd"], reverse=True)
+    total = sum(h["value_usd"] for h in holdings)
+    for h in holdings:
+        h["weight_pct"] = (h["value_usd"] / total * 100) if total else 0.0
+    pts = [(h["weight_pct"], h["change_24h_pct"]) for h in holdings if h.get("change_24h_pct") is not None]
+    tw = sum(w for w, _ in pts)
+    blended = sum(w * v for w, v in pts) / tw if tw else None
+    return _out({
+        "address": addr,
+        "balances_source": "Solana mainnet",
+        "values_source": "CoinGecko",
+        "holdings": holdings,
+        "total_value_usd": total,
+        "blended_24h_pct": blended,
+        "ignored_non_stock": ignored,
+        "token_account_mints": len(bals),
+    })
+
+
 _SYM = {"symbol": {"type": "string", "description": "Ticker like NVDA or TSLA"}}
 TOOL_SCHEMAS = [
     {"name": "top_stocks", "description": "Top tokenized stocks by price change over a period.",
@@ -271,10 +408,16 @@ TOOL_SCHEMAS = [
     {"name": "universe_stats",
      "description": "How many tokenized stocks can be researched or traded right now. Use for 'how many stocks', 'what can I trade', or coverage questions.",
      "input_schema": {"type": "object", "properties": {}}},
+    {"name": "portfolio",
+     "description": "Read-only tokenized-stock holdings for a Solana wallet. Use when the user pastes a Solana address or asks what's in a wallet. Values from CoinGecko, balances from Solana.",
+     "input_schema": {"type": "object", "properties": {
+         "address": {"type": "string", "description": "Solana base58 address"}},
+         "required": ["address"]}},
 ]
 
 _DISPATCH = {"top_stocks": top_stocks, "lookup_stock": lookup_stock, "trade_link": trade_link,
-             "build_basket": build_basket, "why": why, "ideas": ideas, "universe_stats": universe_stats}
+             "build_basket": build_basket, "why": why, "ideas": ideas, "universe_stats": universe_stats,
+             "portfolio": portfolio}
 
 
 async def run_tool(name: str, args: dict) -> dict:
@@ -284,4 +427,6 @@ async def run_tool(name: str, args: dict) -> dict:
     try:
         return await fn(**(args or {}))
     except Exception as e:
+        if name == "portfolio":
+            return _out({"error": f"Solana request failed: {type(e).__name__}"})
         return _out({"error": f"CoinGecko request failed: {type(e).__name__}"})
