@@ -285,6 +285,19 @@ async def solana_token(coin_id: str) -> tuple[str, int | None] | None:
         raise
 
 
+def mint_coverage(coin_ids) -> dict:
+    """How many of these ids already have a cached Solana mint lookup (no network)."""
+    checked = found = 0
+    for cid in coin_ids:
+        row = _mints.get(cid)
+        if not row:
+            continue
+        checked += 1
+        if row.get("mint"):
+            found += 1
+    return {"checked": checked, "found": found}
+
+
 async def solana_mint(coin_id: str) -> str | None:
     t = await solana_token(coin_id)
     return t[0] if t else None

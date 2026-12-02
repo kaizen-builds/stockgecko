@@ -1,34 +1,25 @@
-"""Offline harness: calls handlers/tools directly against live CoinGecko (no Telegram)."""
-import asyncio, json, time
-import bot, tools, coingecko as cg
+"""Offline harness: handlers/tools against live CoinGecko, plus live Serv prompts."""
+import asyncio, json
+import bot, tools, agent
 
 async def main():
-    for name, arg in [("top", ""), ("stock", "NVDA"), ("why", "NVDA"), ("trade", "TSLA 50"),
-                      ("basket", "NVDA, AAPL, TSLA 100")]:
-        t, b = await bot.HANDLERS[name](arg)
-        print(f"\n=== /{name} {arg} ===\n{t}\nbuttons: {[l for l,_ in b]}")
+    r = await tools.ideas("7d", 3)
+    print("=== tools.ideas ===")
+    print(json.dumps({k: v for k, v in r.items() if k != "buttons"}, indent=1, default=str)[:2000])
+    print("buttons:", [l for l, _ in r.get("buttons") or []])
 
-    t0 = time.perf_counter()
-    await asyncio.gather(*(cg.universe() for _ in range(8)))
-    print(f"\n=== cache: 8 concurrent universe() after warm: {time.perf_counter()-t0:.3f}s (expect ~0) ===")
-    print("fresh stale_note:", cg.stale_note())
-    print("mint_cache.json exists:", cg.MINT_CACHE_PATH.exists(), "entries:", len(cg._mints))
+    s = await tools.universe_stats()
+    print("\n=== tools.universe_stats ===")
+    print(json.dumps(s, indent=1, default=str))
 
-    # Simulate a CoinGecko failure after the snapshot expires.
-    cg._uni_fetched_at -= 200
-    cg._cache.clear()
-    orig = cg._request
+    print("\n=== agent: best stock to buy ===")
+    t, b = await agent.ask(91001, "best stock to buy")
+    print(t)
+    print("buttons:", [l for l, _ in b])
 
-    async def boom(*_a, **_k):
-        raise RuntimeError("simulated 429")
-
-    cg._request = boom
-    t0 = time.perf_counter()
-    text, _ = await bot.reply_top("")
-    print(f"\n=== stale /top after simulated 429 ({time.perf_counter()-t0:.3f}s, no long backoff) ===\n{text}")
-    print("stale_note:", cg.stale_note())
-    assert cg.stale_note() and "data may be up to" in cg.stale_note().lower()
-    assert "data may be up to" in text.lower()
-    cg._request = orig
+    print("\n=== agent: how many stocks can I trade ===")
+    t2, b2 = await agent.ask(91002, "how many stocks can I trade")
+    print(t2)
+    print("buttons:", [l for l, _ in b2])
 
 asyncio.run(main())

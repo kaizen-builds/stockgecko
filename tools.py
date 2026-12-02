@@ -1,4 +1,5 @@
 """Agent tools. All return plain dicts; every result carries source."""
+import os
 from urllib.parse import quote
 
 import httpx
@@ -152,6 +153,98 @@ async def why(symbol: str) -> dict:
     })
 
 
+VOL_FLOOR = 250_000  # skip thin 24h volume
+MCAP_FLOOR = 1_000_000  # skip tiny market caps
+
+
+def _fmt_pct(v) -> str:
+    return "n/a" if v is None else f"{v:+.2f}%"
+
+
+def _fmt_big(v) -> str:
+    if v is None:
+        return "n/a"
+    for div, suf in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
+        if abs(v) >= div:
+            return f"${v / div:.1f}{suf}" if abs(v / div) >= 10 else f"${v / div:.2f}{suf}"
+    return f"${v:,.0f}"
+
+
+def _idea_reason(s: dict, period: str, key: str) -> str:
+    parts = [f"{period} {_fmt_pct(s.get(key))}", f"24h volume {_fmt_big(s.get('volume_24h_usd'))}"]
+    ch30 = s.get("change_30d_pct")
+    if ch30 is not None and ch30 <= -10:
+        parts.append(f"30d still {_fmt_pct(ch30)}")
+    return ", ".join(parts) + "."
+
+
+async def ideas(period: str = "7d", limit: int = 3) -> dict:
+    """Rank liquid universe stocks by momentum. Default: 7d, 3 picks."""
+    key = PERIOD_KEY.get(period)
+    if key is None:
+        return _out({"error": "period must be 24h, 7d or 30d"})
+    limit = max(1, min(int(limit or 3), 5))
+    uni = await cg.universe()
+    liquid = [
+        s for s in uni
+        if (s.get("volume_24h_usd") or 0) >= VOL_FLOOR
+        and (s.get("market_cap_usd") or 0) >= MCAP_FLOOR
+        and s.get(key) is not None
+    ]
+    liquid.sort(key=lambda s: s[key], reverse=True)
+    picks, buttons = [], []
+    for s in liquid:
+        if len(picks) >= limit:
+            break
+        item = {
+            "ticker": s["ticker"], "name": s["name"], "price_usd": s["price_usd"],
+            "change_24h_pct": s["change_24h_pct"], "change_7d_pct": s["change_7d_pct"],
+            "change_30d_pct": s["change_30d_pct"],
+            "volume_24h_usd": s["volume_24h_usd"], "market_cap_usd": s["market_cap_usd"],
+            "reason": _idea_reason(s, period, key),
+        }
+        try:
+            tok = await cg.solana_token(s["id"])
+        except Exception:
+            tok = None
+        if tok:
+            item["jupiter_url"] = _links(tok[0])["jupiter_url"]
+            buttons.append((f"Buy {s['ticker']}", item["jupiter_url"]))
+            picks.append(item)
+        # Skip names with no Solana mint so every pick can have a trade button.
+    if not picks:
+        return _out({"error": "no stocks met the liquidity floor",
+                     "volume_floor_usd": VOL_FLOOR, "market_cap_floor_usd": MCAP_FLOOR})
+    return _out({
+        "period": period,
+        "method": (
+            f"Ranked by {period} change among stocks with 24h volume of at least "
+            f"$250K and market cap of at least $1M, per CoinGecko."
+        ),
+        "volume_floor_usd": VOL_FLOOR,
+        "market_cap_floor_usd": MCAP_FLOOR,
+        "liquid_count": len(liquid),
+        "ideas": picks,
+        "buttons": buttons[:8],
+    })
+
+
+async def universe_stats() -> dict:
+    """Live count of researchable tokenized stocks. Mint counts are cache-only (no extra fetches)."""
+    uni = await cg.universe()
+    cov = cg.mint_coverage(s["id"] for s in uni)
+    return _out({
+        "stock_count": len(uni),
+        "categories": [c.strip() for c in os.getenv("STOCK_CATEGORIES", "xstocks-ecosystem").split(",") if c.strip()],
+        "solana_mints_checked": cov["checked"],
+        "solana_mints_found": cov["found"],
+        "solana_mints_note": (
+            "Mint figures only cover names already looked up (cached). "
+            "A name not yet checked can still be on Solana."
+        ),
+    })
+
+
 _SYM = {"symbol": {"type": "string", "description": "Ticker like NVDA or TSLA"}}
 TOOL_SCHEMAS = [
     {"name": "top_stocks", "description": "Top tokenized stocks by price change over a period.",
@@ -170,10 +263,18 @@ TOOL_SCHEMAS = [
          "amount_usd": {"type": "number"}}, "required": ["symbols"]}},
     {"name": "why", "description": "Is a stock's 24h move stock-specific or sector-wide vs the universe average.",
      "input_schema": {"type": "object", "properties": _SYM, "required": ["symbol"]}},
+    {"name": "ideas",
+     "description": "Best tokenized-stock ideas: rank liquid names (volume and market-cap floors) by momentum. Use for 'what should I buy', 'best stock', or 'recommend'. Default period 7d, limit 3.",
+     "input_schema": {"type": "object", "properties": {
+         "period": {"type": "string", "enum": ["24h", "7d", "30d"]},
+         "limit": {"type": "integer", "description": "1-5, default 3"}}}},
+    {"name": "universe_stats",
+     "description": "How many tokenized stocks can be researched or traded right now. Use for 'how many stocks', 'what can I trade', or coverage questions.",
+     "input_schema": {"type": "object", "properties": {}}},
 ]
 
 _DISPATCH = {"top_stocks": top_stocks, "lookup_stock": lookup_stock, "trade_link": trade_link,
-             "build_basket": build_basket, "why": why}
+             "build_basket": build_basket, "why": why, "ideas": ideas, "universe_stats": universe_stats}
 
 
 async def run_tool(name: str, args: dict) -> dict:

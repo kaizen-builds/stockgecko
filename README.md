@@ -14,7 +14,7 @@ A Telegram bot for tokenized stocks on Solana. CoinGecko is the only source of m
 - `/why TICKER` compares a stock's 24h move with the average of the whole universe and says **stock-specific** or **sector-wide** (stock-specific when it is 2+ points from the average)
 - `/basket T1 T2 T3 [usd]` equal-weight basket with blended performance and per-leg Jupiter links
 - `/trade TICKER [usd]` Jupiter and Phantom swap links; with an amount it also fetches a Jupiter quote and warns when it differs from the CoinGecko price by more than 2%
-- Plain-English questions via an LLM (optional). All slash commands work with no LLM key.
+- Plain-English questions via an LLM (optional), including “best stock to buy” (3 liquid momentum picks, with reasons) and “how many stocks can I trade”. All slash commands work with no LLM key.
 
 ## How the CoinGecko API is used
 All CoinGecko calls live in `coingecko.py`. The stock universe is cached for 90 seconds and shared across users (concurrent requests share one in-flight fetch). On HTTP 429 the client waits 5s, then 15s, and retries; if the refresh still fails, the last good snapshot is served with a note such as "Data may be up to N min old.":
