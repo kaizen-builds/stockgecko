@@ -27,8 +27,8 @@ MED_RX, MED_RY = 118, 150
 FRAME = 16
 INNER = 40  # inner frame inset; text stays inside this with extra padding
 
-# Brand colorways. "navy" is the default (memorable StockGecko colors).
-# "emerald" is an alternate greenback-with-gold option.
+# Brand colorways. "emerald" (greenback + gold) is the default the bot sends.
+# "navy" remains available via colorway="navy".
 THEMES: dict[str, dict] = {
     "navy": {
         "paper": (27, 16, 80),       # #1B1050
@@ -66,7 +66,7 @@ THEMES: dict[str, dict] = {
     },
 }
 
-_CURRENT: dict = THEMES["navy"]
+_CURRENT: dict = THEMES["emerald"]
 _DECOR: dict[str, object] = {}
 
 
@@ -114,7 +114,7 @@ def render_portfolio_card(
     *,
     sample: bool = False,
     now: datetime | None = None,
-    colorway: str = "navy",
+    colorway: str = "emerald",
 ) -> bytes | None:
     """Return a 1200x675 PNG, or None if the wallet has no xStocks holdings."""
     if not data or data.get("error"):
@@ -123,7 +123,7 @@ def render_portfolio_card(
     if not holdings:
         return None
     if colorway not in THEMES:
-        colorway = "navy"
+        colorway = "emerald"
     try:
         from PIL import Image, ImageDraw, ImageFont
     except ImportError:
