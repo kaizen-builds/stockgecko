@@ -243,12 +243,9 @@ async def reply_portfolio(arg: str = ""):
         usage = r.get("usage")
         return _ok(r["error"] + (f"\n{usage}" if usage else ""))
     holdings = r.get("holdings") or []
-    ignored = r.get("ignored_non_stock") or 0
     if not holdings:
-        lines = ["No tokenized stocks in this wallet."]
-        if ignored:
-            lines.append(f"Ignored {ignored} other token{'s' if ignored != 1 else ''} (not in the tokenized-stock universe).")
-        lines.append("Balances: Solana mainnet. Values: CoinGecko.")
+        lines = ["No tokenized stocks in this wallet.",
+                 "Balances: Solana mainnet. Values: CoinGecko."]
         return _ok("\n".join(lines) + _foot())
     lines = ["Portfolio — balances from Solana, values from CoinGecko:"]
     shown = holdings[:15]
@@ -266,8 +263,6 @@ async def reply_portfolio(arg: str = ""):
         lines.append(f"24h  {sign}{usd(abs(d_usd))}  {pct(d_pct)}")
     else:
         lines.append(f"24h  {pct(r.get('blended_24h_pct'))}")
-    if ignored:
-        lines.append(f"Ignored {ignored} other token{'s' if ignored != 1 else ''} (not in the tokenized-stock universe).")
     photo = card.render_portfolio_card(r)
     return _ok("\n".join(lines) + _foot(), photo=photo)
 
