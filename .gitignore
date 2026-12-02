@@ -7,3 +7,5 @@ mint_cache.tmp
 watchdog.log
 .vercel/
 api/__pycache__/
+.env.local
+.env*.local

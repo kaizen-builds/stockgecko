@@ -342,7 +342,10 @@ def build_dispatcher():
 
     def mk(name):
         async def h(m: Message, command: CommandObject):
-            await m.bot.send_chat_action(m.chat.id, "typing")
+            try:
+                await m.bot.send_chat_action(m.chat.id, "typing")
+            except Exception:
+                logging.warning("typing action failed", exc_info=True)
             text, buttons, reply = await HANDLERS[name](command.args or "")
             await send(m, text, buttons, reply)
         return h
@@ -355,7 +358,10 @@ def build_dispatcher():
         if not m.text or m.text.startswith("/"):
             logging.info("text handler skip: %r", (m.text or "")[:80])
             return
-        await m.bot.send_chat_action(m.chat.id, "typing")
+        try:
+            await m.bot.send_chat_action(m.chat.id, "typing")
+        except Exception:
+            logging.warning("typing action failed", exc_info=True)
         text, buttons = await handle_plain_text(m.from_user.id, m.text)
         await send(m, text, buttons)
 
