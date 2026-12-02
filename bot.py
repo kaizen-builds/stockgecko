@@ -290,7 +290,8 @@ async def handle_plain_text(user_id: int, text: str) -> tuple[str, list]:
 
 
 
-async def main() -> None:
+def build_dispatcher():
+    """Build the Bot and Dispatcher with all handlers. Used by polling and the webhook."""
     from aiogram import Bot, Dispatcher
     from aiogram.filters import Command, CommandObject
     from aiogram.types import (ErrorEvent, InlineKeyboardButton, InlineKeyboardMarkup,
@@ -299,7 +300,6 @@ async def main() -> None:
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     if not token:
         raise SystemExit("TELEGRAM_BOT_TOKEN is not set (see .env.example)")
-    logging.basicConfig(level=logging.INFO)
     bot, dp = Bot(token), Dispatcher()
     nopreview = LinkPreviewOptions(is_disabled=True)
 
@@ -367,6 +367,12 @@ async def main() -> None:
             await msg.answer(ERR)
         return True
 
+    return bot, dp
+
+
+async def main() -> None:
+    logging.basicConfig(level=logging.INFO)
+    bot, dp = build_dispatcher()
     me = await bot.get_me()
     logging.info("polling as @%s", me.username)
     await dp.start_polling(bot)

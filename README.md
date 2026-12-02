@@ -44,3 +44,6 @@ It is a long-polling worker (no web port). Any free worker host works: Railway, 
 
 ## Safety
 No secrets in the repo (`.env` is gitignored). Not financial advice.
+
+## Deploy on Vercel (webhook)
+Production runs as a Python serverless function at `/api/webhook` (see `vercel.json`, `maxDuration` 60s). Locally, `python bot.py` still uses long polling. Set `TELEGRAM_BOT_TOKEN`, `COINGECKO_API_KEY`, `COINGECKO_PLAN`, `SERV_API_KEY`, and `TELEGRAM_WEBHOOK_SECRET` in the Vercel project, then point Telegram at the production webhook URL with that secret (`setWebhook` + `secret_token`). The webhook checks the `X-Telegram-Bot-Api-Secret-Token` header. Run only one receiver at a time (either the webhook or a single local poller). On Vercel, `mint_cache.json` is written under `/tmp` and per-user chat history is per-instance and ephemeral.

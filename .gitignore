@@ -5,3 +5,5 @@ __pycache__/
 mint_cache.json
 mint_cache.tmp
 watchdog.log
+.vercel/
+api/__pycache__/

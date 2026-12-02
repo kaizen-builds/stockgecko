@@ -12,7 +12,7 @@ UNIVERSE_TTL = 90  # seconds; shared across all users
 MINT_TTL = 86400
 RETRY_BACKOFF = (5, 15)  # seconds, after a 429
 STALE_RETRY_AFTER = 30  # don't re-hit the API immediately after a failed refresh
-MINT_CACHE_PATH = Path(__file__).with_name("mint_cache.json")
+MINT_CACHE_PATH = Path("/tmp/mint_cache.json") if os.getenv("VERCEL") else Path(__file__).with_name("mint_cache.json")
 
 
 def _load_env() -> None:
