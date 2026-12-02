@@ -1,6 +1,12 @@
 # StockGecko
 
-A Telegram bot for researching and trading tokenized stocks on Solana. CoinGecko is the only source of market numbers.
+Your tokenized stock desk, inside Telegram.
+
+Ask about any stock in plain words, research it with live CoinGecko data, get a ready-to-sign trade, and sign it in your own wallet.
+
+Ask → Research → Prepare → Sign in your wallet
+
+A Telegram bot for tokenized stocks on Solana. CoinGecko is the only source of market numbers. The bot never holds funds or signs; you sign in your own wallet.
 
 ## Features
 - `/top [24h|7d|30d]` top 5 gainers

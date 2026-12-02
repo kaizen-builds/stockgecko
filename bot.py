@@ -10,16 +10,63 @@ FOOT = "Data: CoinGecko (coingecko.com)"
 NFA = "Not financial advice."
 ERR = "Something went wrong fetching data. Try again in a moment."
 
-HELP = (
-    "StockGecko: research tokenized stocks on Solana.\n\n"
-    "/top [24h|7d|30d] - top 5 gainers\n"
-    "/stock TICKER - price, changes, market cap, volume\n"
-    "/why TICKER - is the move stock-specific or sector-wide?\n"
-    "/basket T1 T2 T3 [usd] - equal-weight basket\n"
-    "/trade TICKER [usd] - Jupiter and Phantom swap links\n\n"
-    "Or just ask in plain English (needs an AI key on the server).\n"
-    "Swap links only; this bot never holds funds or signs anything."
+EXAMPLES = (
+    "Why is NVDA moving today?",
+    "Build me a $100 mix of NVDA, AAPL, TSLA",
+    "Top gainers this week",
 )
+
+START = (
+    "Your tokenized stock desk, inside Telegram.\n\n"
+    "Ask about any stock in plain words. StockGecko researches it with live "
+    "CoinGecko data, prepares a ready-to-sign trade, and you sign it in your own wallet.\n\n"
+    "Ask → Research → Prepare → Sign in your wallet\n\n"
+    "Tap a question, or type your own:\n\n"
+    + "\n".join(EXAMPLES)
+    + "\n\nCommands are in /help.\n\n"
+    "This desk never holds funds or signs for you."
+)
+
+HELP = (
+    "Your tokenized stock desk, inside Telegram.\n\n"
+    "Ask → Research → Prepare → Sign in your wallet\n\n"
+    "Ask in plain words, or use a command:\n\n"
+    "/top [24h|7d|30d] — top movers\n"
+    "/stock TICKER — price, changes, market cap, volume\n"
+    "/why TICKER — stock-specific or sector-wide\n"
+    "/basket T1 T2 T3 [usd] — a mix, with swap links\n"
+    "/trade TICKER [usd] — a ready-to-sign Jupiter or Phantom link\n\n"
+    "Try asking:\n"
+    + "\n".join(EXAMPLES)
+    + "\n\nYou always sign in your own wallet. This desk never holds funds or signs for you."
+)
+
+BOT_SHORT_DESCRIPTION = (
+    "Your tokenized stock desk, inside Telegram. Ask, research, and sign a trade in your own wallet."
+)
+
+BOT_DESCRIPTION = (
+    "Your tokenized stock desk, inside Telegram.\n\n"
+    "Ask about any stock in plain words. StockGecko researches it with live "
+    "CoinGecko data, prepares a ready-to-sign trade, and you sign it in your own wallet.\n\n"
+    "Ask → Research → Prepare → Sign in your wallet\n\n"
+    "Try asking:\n"
+    "Why is NVDA moving today?\n"
+    "Build me a $100 mix of NVDA, AAPL, TSLA\n"
+    "Top gainers this week\n\n"
+    "Commands: /top, /stock, /why, /basket, /trade\n\n"
+    "This bot never holds funds or signs for you. Not financial advice."
+)
+
+BOT_COMMANDS = [
+    ("start", "Open your tokenized stock desk"),
+    ("help", "How this desk works"),
+    ("top", "Top tokenized stock movers"),
+    ("stock", "Research one stock"),
+    ("why", "Stock-specific or sector-wide?"),
+    ("basket", "Build a mix with swap links"),
+    ("trade", "Get a ready-to-sign swap link"),
+]
 
 
 def usd(v) -> str:
@@ -148,7 +195,7 @@ async def main() -> None:
     from aiogram import Bot, Dispatcher
     from aiogram.filters import Command, CommandObject
     from aiogram.types import (ErrorEvent, InlineKeyboardButton, InlineKeyboardMarkup,
-                               LinkPreviewOptions, Message)
+                               KeyboardButton, LinkPreviewOptions, Message, ReplyKeyboardMarkup)
 
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     if not token:
@@ -162,9 +209,19 @@ async def main() -> None:
             if buttons else None
         await m.answer(text, reply_markup=kb, link_preview_options=nopreview)
 
-    @dp.message(Command("start", "help"))
+    example_kb = ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text=q)] for q in EXAMPLES],
+        resize_keyboard=True,
+        input_field_placeholder="Ask about a tokenized stock…",
+    )
+
+    @dp.message(Command("start"))
+    async def _start(m: Message):
+        await m.answer(START, reply_markup=example_kb, link_preview_options=nopreview)
+
+    @dp.message(Command("help"))
     async def _help(m: Message):
-        await send(m, HELP, [])
+        await m.answer(HELP, reply_markup=example_kb, link_preview_options=nopreview)
 
     def mk(name):
         async def h(m: Message, command: CommandObject):
