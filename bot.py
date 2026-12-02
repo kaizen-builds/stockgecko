@@ -48,6 +48,15 @@ def _num(tok: str):
         return None
 
 
+def _foot(*extras: str) -> str:
+    lines = [FOOT]
+    note = coingecko.stale_note()
+    if note:
+        lines.append(note)
+    lines.extend(extras)
+    return "\n\n" + "\n".join(lines)
+
+
 async def reply_top(arg: str = ""):
     period = (arg.strip().lower() or "24h")
     if period not in ("24h", "7d", "30d"):
@@ -58,7 +67,7 @@ async def reply_top(arg: str = ""):
     lines = [f"Top 5 tokenized stocks, {period} gainers:"]
     for i, s in enumerate(r["stocks"], 1):
         lines.append(f"{i}. {s['ticker']}  {usd(s['price_usd'])}  {pct(s[tools.PERIOD_KEY[period]])}")
-    return "\n".join(lines) + f"\n\n{FOOT}", []
+    return "\n".join(lines) + _foot(), []
 
 
 async def reply_stock(arg: str = ""):
@@ -70,7 +79,7 @@ async def reply_stock(arg: str = ""):
     text = (f"{s['ticker']} ({s['name']})\nPrice: {usd(s['price_usd'])}\n"
             f"24h: {pct(s['change_24h_pct'])}   7d: {pct(s['change_7d_pct'])}   30d: {pct(s['change_30d_pct'])}\n"
             f"Market cap: {big(s['market_cap_usd'])}\nVolume 24h: {big(s['volume_24h_usd'])}\n"
-            f"{s['coingecko_url']}\n\n{FOOT}")
+            f"{s['coingecko_url']}" + _foot())
     t = await tools.trade_link(s["ticker"])
     return text, t.get("buttons", [])
 
@@ -83,7 +92,7 @@ async def reply_why(arg: str = ""):
         return w["error"], []
     return (f"{w['ticker']} 24h: {pct(w['change_24h_pct'])}\n"
             f"Universe average 24h: {pct(w['universe_avg_24h_pct'])} ({w['universe_size']} stocks)\n"
-            f"Verdict: {w['verdict']}\n({w['rule']})\n\n{FOOT}"), []
+            f"Verdict: {w['verdict']}\n({w['rule']})" + _foot()), []
 
 
 async def reply_basket(arg: str = ""):
@@ -106,7 +115,7 @@ async def reply_basket(arg: str = ""):
     lines.append(f"Blended: 24h {pct(bl['24h'])}, 7d {pct(bl['7d'])}, 30d {pct(bl['30d'])}")
     if b["not_found"]:
         lines.append("Not found: " + ", ".join(b["not_found"]))
-    return "\n".join(lines) + f"\n\n{FOOT}\n{NFA}", b["buttons"]
+    return "\n".join(lines) + _foot(NFA), b["buttons"]
 
 
 async def reply_trade(arg: str = ""):
@@ -128,7 +137,7 @@ async def reply_trade(arg: str = ""):
             if j.get("warning"):
                 lines.append("WARNING: " + j["warning"])
     lines.append("Swap happens in your own wallet; this bot never signs.")
-    return "\n".join(lines) + f"\n\n{FOOT}\n{NFA}", t["buttons"]
+    return "\n".join(lines) + _foot(NFA), t["buttons"]
 
 
 HANDLERS = {"top": reply_top, "stock": reply_stock, "why": reply_why,

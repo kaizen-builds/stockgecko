@@ -11,10 +11,10 @@ A Telegram bot for researching and trading tokenized stocks on Solana. CoinGecko
 - Plain-English questions via an LLM (optional). All slash commands work with no LLM key.
 
 ## How the CoinGecko API is used
-All CoinGecko calls live in `coingecko.py` (cached, one retry on HTTP 429):
+All CoinGecko calls live in `coingecko.py`. The stock universe is cached for 90 seconds and shared across users (concurrent requests share one in-flight fetch). On HTTP 429 the client waits 5s, then 15s, and retries; if the refresh still fails, the last good snapshot is served with a note such as "Data may be up to N min old.":
 - `GET /coins/categories/list` used once to confirm the category slug (`xstocks-ecosystem` = "BackedFi xStocks Ecosystem")
 - `GET /coins/markets` (category, `price_change_percentage=24h,7d,30d`) builds the stock universe
-- `GET /coins/{id}` finds the Solana mint and decimals (cached 24h)
+- `GET /coins/{id}` finds the Solana mint and decimals (cached 24h, also written to `mint_cache.json` so restarts don't re-fetch)
 
 Every price, percent, market cap and volume shown comes from these calls in the same request. The only derived figure is the Jupiter quote gap in `/trade`, labelled as a Jupiter quote.
 
@@ -28,7 +28,7 @@ pip install -r requirements.txt
 cp .env.example .env   # fill in values
 python bot.py
 ```
-Keys: `TELEGRAM_BOT_TOKEN` (from @BotFather), `COINGECKO_API_KEY` + `COINGECKO_PLAN=demo` (free demo key). Without a CoinGecko key the bot uses the public endpoint (rate limited; local testing only).
+Keys: `TELEGRAM_BOT_TOKEN` (from @BotFather). A CoinGecko key is optional; without one the bot uses the public endpoint and relies on the 90s cache, stale fallback, and on-disk mint cache. `COINGECKO_API_KEY` + `COINGECKO_PLAN=demo` can be set if you have a demo key.
 Optional chat: `SERV_API_KEY` (OpenServ, OpenAI-compatible) or `ANTHROPIC_API_KEY` (`LLM_MODEL`, default `claude-sonnet-5-5`).
 `STOCK_CATEGORIES` is a comma-separated list of CoinGecko category ids.
 

@@ -15,6 +15,9 @@ PERIOD_KEY = {"24h": "change_24h_pct", "7d": "change_7d_pct", "30d": "change_30d
 
 def _out(d: dict) -> dict:
     d["source"] = SOURCE
+    note = cg.stale_note()
+    if note:
+        d["stale_note"] = note
     return d
 
 

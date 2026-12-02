@@ -1,10 +1,18 @@
 """CoinGecko data layer. The only module that calls CoinGecko."""
 import asyncio
+import json
+import math
 import os
 import time
 from pathlib import Path
 
 import httpx
+
+UNIVERSE_TTL = 90  # seconds; shared across all users
+MINT_TTL = 86400
+RETRY_BACKOFF = (5, 15)  # seconds, after a 429
+STALE_RETRY_AFTER = 30  # don't re-hit the API immediately after a failed refresh
+MINT_CACHE_PATH = Path(__file__).with_name("mint_cache.json")
 
 
 def _load_env() -> None:
@@ -22,7 +30,17 @@ def _load_env() -> None:
 _load_env()
 
 _cache: dict = {}
+_inflight: dict = {}
 _client: httpx.AsyncClient | None = None
+_cooldown_until = 0.0
+
+_uni_data: list[dict] | None = None
+_uni_fetched_at = 0.0
+_uni_served_stale = False
+_uni_retry_after = 0.0
+_uni_lock: asyncio.Lock | None = None
+
+_mints: dict = {}
 
 
 def _config() -> tuple[str, dict]:
@@ -32,7 +50,7 @@ def _config() -> tuple[str, dict]:
         return "https://pro-api.coingecko.com/api/v3", {"x-cg-pro-api-key": key}
     if key:
         return "https://api.coingecko.com/api/v3", {"x-cg-demo-api-key": key}
-    # No key: public endpoint, no header (local testing only; heavily rate limited).
+    # No key: public endpoint, no header. Heavily rate limited; cache/stale absorb that.
     return "https://api.coingecko.com/api/v3", {}
 
 
@@ -41,24 +59,98 @@ def _categories() -> list[str]:
     return [c.strip() for c in raw.split(",") if c.strip()]
 
 
-async def _get(path: str, params: dict | None = None, ttl: int = 60):
-    global _client
-    params = params or {}
-    ck = (path, tuple(sorted(params.items())))
-    hit = _cache.get(ck)
-    if hit and hit[0] > time.time():
-        return hit[1]
+def _lock() -> asyncio.Lock:
+    global _uni_lock
+    if _uni_lock is None:
+        _uni_lock = asyncio.Lock()
+    return _uni_lock
+
+
+def _load_mints() -> None:
+    global _mints
+    try:
+        _mints = json.loads(MINT_CACHE_PATH.read_text())
+        if not isinstance(_mints, dict):
+            _mints = {}
+    except (OSError, ValueError):
+        _mints = {}
+
+
+def _save_mints() -> None:
+    try:
+        tmp = MINT_CACHE_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(_mints))
+        tmp.replace(MINT_CACHE_PATH)
+    except OSError as e:
+        print(f"mint cache write failed: {type(e).__name__}", flush=True)
+
+
+_load_mints()
+
+
+def stale_note() -> str | None:
+    """Set only when market data was served from an expired cache after a failed refresh."""
+    if not _uni_served_stale or _uni_data is None or not _uni_fetched_at:
+        return None
+    mins = max(1, math.ceil((time.time() - _uni_fetched_at) / 60))
+    return f"Data may be up to {mins} min old."
+
+
+async def _request(path: str, params: dict, backoffs: tuple[int, ...] = RETRY_BACKOFF):
+    """GET with a cooldown and longer 429 backoff. Raises on failure."""
+    global _client, _cooldown_until
+    now = time.time()
+    if now < _cooldown_until:
+        await asyncio.sleep(_cooldown_until - now)
     base, headers = _config()
     if _client is None:
         _client = httpx.AsyncClient(timeout=20)
     r = await _client.get(base + path, params=params, headers=headers)
-    if r.status_code == 429:
-        await asyncio.sleep(2)
+    if r.status_code != 429:
+        r.raise_for_status()
+        return r.json()
+    for wait in backoffs:
+        _cooldown_until = time.time() + wait
+        await asyncio.sleep(wait)
         r = await _client.get(base + path, params=params, headers=headers)
+        if r.status_code != 429:
+            r.raise_for_status()
+            return r.json()
+    _cooldown_until = time.time() + (backoffs[-1] if backoffs else STALE_RETRY_AFTER)
     r.raise_for_status()
-    data = r.json()
-    _cache[ck] = (time.time() + ttl, data)
-    return data
+
+
+async def _get(path: str, params: dict | None = None, ttl: int = 60,
+               stale_ok: bool = True, backoffs: tuple[int, ...] | None = None):
+    params = params or {}
+    ck = (path, tuple(sorted(params.items())))
+    now = time.time()
+    hit = _cache.get(ck)
+    if hit and now < hit["fresh_until"]:
+        return hit["data"]
+    if ck in _inflight:
+        return await _inflight[ck]
+
+    async def once():
+        waits = backoffs if backoffs is not None else (
+            (RETRY_BACKOFF[0],) if (stale_ok and hit) else RETRY_BACKOFF
+        )
+        try:
+            data = await _request(path, params, waits)
+        except Exception:
+            if stale_ok and hit:
+                return hit["data"]
+            raise
+        _cache[ck] = {"data": data, "fetched_at": time.time(), "fresh_until": time.time() + ttl}
+        return data
+
+    task = asyncio.create_task(once())
+    _inflight[ck] = task
+    try:
+        return await task
+    finally:
+        if _inflight.get(ck) is task:
+            _inflight.pop(ck, None)
 
 
 def _ticker(symbol: str, name: str) -> str:
@@ -83,29 +175,67 @@ def _normalize(row: dict) -> dict:
     }
 
 
+def _copy_uni() -> list[dict]:
+    return [dict(s) for s in _uni_data or []]
+
+
+async def _refresh_universe() -> list[dict]:
+    global _uni_data, _uni_fetched_at, _uni_served_stale, _uni_retry_after
+    backoffs = (RETRY_BACKOFF[0],) if _uni_data else RETRY_BACKOFF
+    try:
+        best: dict[str, dict] = {}
+        for cat in _categories():
+            rows = await _request(
+                "/coins/markets",
+                {
+                    "vs_currency": "usd",
+                    "category": cat,
+                    "order": "market_cap_desc",
+                    "per_page": 250,
+                    "page": 1,
+                    "price_change_percentage": "24h,7d,30d",
+                },
+                backoffs=backoffs,
+            )
+            for row in rows:
+                if row.get("current_price") is None:
+                    continue
+                s = _normalize(row)
+                cur = best.get(s["ticker"])
+                rank = (s["market_cap_usd"] or 0, s["volume_24h_usd"] or 0)
+                if cur is None or rank > (cur["market_cap_usd"] or 0, cur["volume_24h_usd"] or 0):
+                    best[s["ticker"]] = s
+        _uni_data = list(best.values())
+        _uni_fetched_at = time.time()
+        _uni_served_stale = False
+        _uni_retry_after = 0.0
+        return _copy_uni()
+    except Exception:
+        if _uni_data is not None:
+            _uni_served_stale = True
+            _uni_retry_after = time.time() + STALE_RETRY_AFTER
+            return _copy_uni()
+        raise
+
+
 async def universe() -> list[dict]:
-    best: dict[str, dict] = {}
-    for cat in _categories():
-        rows = await _get(
-            "/coins/markets",
-            {
-                "vs_currency": "usd",
-                "category": cat,
-                "order": "market_cap_desc",
-                "per_page": 250,
-                "page": 1,
-                "price_change_percentage": "24h,7d,30d",
-            },
-        )
-        for row in rows:
-            if row.get("current_price") is None:
-                continue
-            s = _normalize(row)
-            cur = best.get(s["ticker"])
-            rank = (s["market_cap_usd"] or 0, s["volume_24h_usd"] or 0)
-            if cur is None or rank > (cur["market_cap_usd"] or 0, cur["volume_24h_usd"] or 0):
-                best[s["ticker"]] = s
-    return list(best.values())
+    """Normalized stock universe, shared and cached for UNIVERSE_TTL seconds.
+
+    Concurrent callers share one in-flight refresh. If CoinGecko 429s or fails
+    and a previous snapshot exists, that snapshot is served (see stale_note()).
+    """
+    now = time.time()
+    if _uni_data is not None and now < _uni_retry_after:
+        return _copy_uni()
+    if _uni_data is not None and now - _uni_fetched_at < UNIVERSE_TTL:
+        return _copy_uni()
+    async with _lock():
+        now = time.time()
+        if _uni_data is not None and now < _uni_retry_after:
+            return _copy_uni()
+        if _uni_data is not None and now - _uni_fetched_at < UNIVERSE_TTL:
+            return _copy_uni()
+        return await _refresh_universe()
 
 
 async def find(query: str) -> dict | None:
@@ -124,21 +254,35 @@ async def find(query: str) -> dict | None:
     return None
 
 
+def _mint_fresh(row: dict) -> bool:
+    return bool(row) and (time.time() - float(row.get("ts") or 0)) < MINT_TTL
+
+
 async def solana_token(coin_id: str) -> tuple[str, int | None] | None:
     """(mint, decimals) for the coin's Solana deployment, or None."""
-    d = await _get(
-        f"/coins/{coin_id}",
-        {
-            "localization": "false", "tickers": "false", "market_data": "false",
-            "community_data": "false", "developer_data": "false", "sparkline": "false",
-        },
-        ttl=86400,
-    )
-    mint = (d.get("platforms") or {}).get("solana")
-    if not mint:
-        return None
-    dec = ((d.get("detail_platforms") or {}).get("solana") or {}).get("decimal_place")
-    return mint, dec
+    row = _mints.get(coin_id)
+    if _mint_fresh(row):
+        mint = row.get("mint")
+        return (mint, row.get("decimals")) if mint else None
+    try:
+        d = await _get(
+            f"/coins/{coin_id}",
+            {
+                "localization": "false", "tickers": "false", "market_data": "false",
+                "community_data": "false", "developer_data": "false", "sparkline": "false",
+            },
+            ttl=MINT_TTL,
+            stale_ok=False,
+        )
+        mint = (d.get("platforms") or {}).get("solana") or None
+        dec = ((d.get("detail_platforms") or {}).get("solana") or {}).get("decimal_place")
+        _mints[coin_id] = {"mint": mint, "decimals": dec, "ts": time.time()}
+        _save_mints()
+        return (mint, dec) if mint else None
+    except Exception:
+        if row and row.get("mint"):
+            return row["mint"], row.get("decimals")
+        raise
 
 
 async def solana_mint(coin_id: str) -> str | None:

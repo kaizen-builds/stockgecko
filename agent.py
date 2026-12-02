@@ -5,7 +5,7 @@ import os
 
 import httpx
 
-import coingecko  # noqa: F401  (loads .env)
+import coingecko as _cg  # loads .env
 from tools import TOOL_SCHEMAS, run_tool
 
 SYSTEM = """You are StockGecko, a Telegram assistant for tokenized stocks on Solana.
@@ -100,6 +100,9 @@ async def ask(user_id: int, text: str) -> tuple[str, list]:
         print(f"agent error: {type(e).__name__}", flush=True)
         return FAIL, []
     reply = reply or FAIL
+    note = _cg.stale_note()
+    if note and note.lower() not in (reply or "").lower():
+        reply = reply.rstrip() + "\n" + note
     _remember(user_id, text, reply)
     seen, out = set(), []
     for b in buttons:
