@@ -15,18 +15,6 @@ if str(ROOT) not in sys.path:
 
 logging.basicConfig(level=logging.INFO)
 
-_bot = None
-_dp = None
-
-
-def _app():
-    global _bot, _dp
-    if _bot is None or _dp is None:
-        import bot as stockbot
-        _bot, _dp = stockbot.build_dispatcher()
-        logging.info("webhook dispatcher ready")
-    return _bot, _dp
-
 
 def _secret_ok(headers) -> bool:
     expected = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
@@ -34,24 +22,18 @@ def _secret_ok(headers) -> bool:
     return bool(expected) and got == expected
 
 
-async def _feed(data: dict) -> None:
+async def _handle(data: dict) -> None:
+    """Build a fresh bot+dispatcher on this event loop, then close the session."""
     from aiogram.types import Update
+    import bot as stockbot
 
-    bot, dp = _app()
-    update = Update.model_validate(data)
-    logging.info("webhook update id=%s", getattr(update, "update_id", None))
-    await dp.feed_update(bot, update)
-
-
-def _run(coro) -> None:
+    bot, dp = stockbot.build_dispatcher()
     try:
-        loop = asyncio.get_event_loop()
-        if loop.is_closed():
-            raise RuntimeError("closed")
-    except RuntimeError:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-    loop.run_until_complete(coro)
+        update = Update.model_validate(data)
+        logging.info("webhook update id=%s", getattr(update, "update_id", None))
+        await dp.feed_update(bot, update)
+    finally:
+        await bot.session.close()
 
 
 class handler(BaseHTTPRequestHandler):
@@ -80,7 +62,7 @@ class handler(BaseHTTPRequestHandler):
             self.wfile.write(b"bad json")
             return
         try:
-            _run(_feed(data))
+            asyncio.run(_handle(data))
         except Exception:
             logging.exception("webhook failed to handle update")
         self.send_response(200)
