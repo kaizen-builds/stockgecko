@@ -4,3 +4,4 @@ __pycache__/
 *.log
 mint_cache.json
 mint_cache.tmp
+watchdog.log
