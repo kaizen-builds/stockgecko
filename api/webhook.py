@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import logging
 import os
 import sys
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -20,6 +22,18 @@ def _secret_ok(headers) -> bool:
     expected = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
     got = (headers.get("X-Telegram-Bot-Api-Secret-Token") or "").strip()
     return bool(expected) and got == expected
+
+
+async def _register(url: str) -> None:
+    import bot as stockbot
+
+    bot, _ = stockbot.build_dispatcher()
+    try:
+        await stockbot.set_commands(bot)
+        await bot.set_webhook(url, secret_token=os.environ["TELEGRAM_WEBHOOK_SECRET"].strip(),
+                              allowed_updates=["message", "callback_query"])
+    finally:
+        await bot.session.close()
 
 
 async def _handle(data: dict) -> None:
@@ -38,10 +52,16 @@ async def _handle(data: dict) -> None:
 
 class handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        got = parse_qs(urlparse(self.path).query).get("register", [""])[0]
+        expected = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
+        msg = b"stockgecko webhook"
+        if expected and hmac.compare_digest(got, expected):  # GET /api/webhook?register=<secret>
+            asyncio.run(_register(f"https://{self.headers['Host']}/api/webhook"))
+            msg = b"webhook registered"
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.end_headers()
-        self.wfile.write(b"stockgecko webhook")
+        self.wfile.write(msg)
 
     def do_POST(self):
         if not _secret_ok(self.headers):

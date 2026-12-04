@@ -1,13 +1,15 @@
 """StockGecko Telegram bot (aiogram 3, long polling). The bot never holds keys or signs."""
 import asyncio
+import html
 import logging
 import os
 
 import card
 import coingecko  # loads .env
+import store
 import tools
 
-FOOT = "Data: CoinGecko (coingecko.com)"
+HEAD = "🦎 <b>StockGecko</b>"
 NFA = "Not financial advice."
 ERR = "Something went wrong fetching data. Try again in a moment."
 
@@ -17,30 +19,24 @@ EXAMPLES = (
     "Top gainers this week",
 )
 
-START = (
-    "Your tokenized stock desk, inside Telegram.\n\n"
-    "Ask about any stock in plain words. StockGecko researches it with live "
-    "CoinGecko data, prepares a ready-to-sign trade, and you sign it in your own wallet.\n\n"
-    "Ask → Research → Prepare → Sign in your wallet\n\n"
-    "Tap a question, or type your own:\n\n"
-    + "\n".join(EXAMPLES)
-    + "\n\nCommands are in /help.\n\n"
-    "This desk never holds funds or signs for you."
-)
-
-HELP = (
-    "Your tokenized stock desk, inside Telegram.\n\n"
-    "Ask → Research → Prepare → Sign in your wallet\n\n"
-    "Ask in plain words, or use a command:\n\n"
+HELP_CORE = (
     "/top [24h|7d|30d] — top movers\n"
-    "/stock TICKER — price, changes, market cap, volume\n"
-    "/why TICKER — stock-specific or sector-wide\n"
-    "/basket T1 T2 T3 [usd] — a mix, with swap links\n"
-    "/trade TICKER [usd] — a ready-to-sign Jupiter or Phantom link\n""/portfolio ADDRESS — tokenized-stock holdings in a wallet (read-only)\n\n"
-    "Try asking:\n"
-    + "\n".join(EXAMPLES)
-    + "\n\nYou always sign in your own wallet. This desk never holds funds or signs for you."
+    "/stock TICKER — price, changes, market cap\n"
+    "/why TICKER — stock-specific or sector-wide?\n"
+    "/basket T1 T2 [usd] — a mix, with swap links\n"
+    "/trade TICKER [usd] — a ready-to-sign swap link"
 )
+HELP_MORE = (HELP_CORE + "\n/portfolio ADDRESS — tokenized-stock holdings (read-only)"
+             "\n\nYou always sign in your own wallet. This desk never holds funds or signs for you.")
+EXPIRED = "That's expired, try again."
+NAV = [("« Menu", "menu:home")]
+CHECK = (("lookup", "Look up a stock"), ("watch", "Watch a stock"), ("connect", "Connect a wallet"))
+TEXTS = {
+    "menu:portfolio": "Send /portfolio ADDRESS, or paste a Solana wallet address. Read-only.",
+    "menu:alerts": "Alerts are coming soon. Browse /top for now.",
+    "go:track": "Alerts are coming soon. Browse /top for now.",
+    "menu:connect": "Wallet connect is coming soon. For now /trade TICKER gives a swap link you sign yourself.",
+}
 
 BOT_SHORT_DESCRIPTION = (
     "Your tokenized stock desk, inside Telegram. Ask, research, and sign a trade in your own wallet."
@@ -71,6 +67,11 @@ BOT_COMMANDS = [
 ]
 
 
+def fmt(text: str) -> str:
+    """Header + html.escape: formatters stay plain text, so every dynamic string is escaped here."""
+    return HEAD + "\n" + html.escape(text, quote=False)
+
+
 def usd(v) -> str:
     if v is None:
         return "n/a"
@@ -98,7 +99,7 @@ def _num(tok: str):
 
 
 def _foot(*extras: str) -> str:
-    lines = [FOOT]
+    lines = [coingecko.footer()]
     note = coingecko.stale_note()
     if note:
         lines.append(note)
@@ -132,7 +133,8 @@ async def reply_top(arg: str = ""):
     lines = [f"Top 5 tokenized stocks, {period} gainers:"]
     for i, s in enumerate(r["stocks"], 1):
         lines.append(f"{i}. {s['ticker']}  {usd(s['price_usd'])}  {pct(s[tools.PERIOD_KEY[period]])}")
-    return _ok("\n".join(lines) + _foot())
+    row = [(f"• {p}" if p == period else p, f"top:{p}") for p in ("24h", "7d", "30d")]
+    return _ok("\n".join(lines) + _foot(), [row])
 
 
 async def reply_stock(arg: str = ""):
@@ -271,6 +273,74 @@ HANDLERS = {"top": reply_top, "stock": reply_stock, "why": reply_why,
             "basket": reply_basket, "trade": reply_trade, "portfolio": reply_portfolio}
 
 
+async def tick(chat: int, key: str) -> None:
+    try:
+        ck = (await store.hgetall(f"user:{chat}")).get("checklist") or {}
+        if not ck.get(key):
+            await store.hset(f"user:{chat}", "checklist", {**ck, key: True})
+    except Exception:
+        logging.warning("checklist tick failed", exc_info=True)
+
+
+async def start_view(chat: int):
+    u = {}
+    try:
+        u = await store.hgetall(f"user:{chat}")
+        if not u.get("onboarded"):
+            await store.hset(f"user:{chat}", "onboarded", True)
+    except Exception:
+        logging.warning("user state unavailable", exc_info=True)
+    ck = u.get("checklist") or {}
+    text = "What do you want to do?\n\n" + "\n".join(("✅ " if ck.get(k) else "⬜ ") + t for k, t in CHECK)
+    kb = [[("Research", "go:research"), ("Trade", "go:trade"), ("Track", "go:track")],
+          [("How's NVDA?", "stk:NVDA")], [("Top this week", "top:7d")], [("AI basket", "menu:baskets")],
+          [("Top", "menu:top"), ("Stock", "menu:stock"), ("Baskets", "menu:baskets")],
+          [("Portfolio", "menu:portfolio"), ("Alerts", "menu:alerts"), ("Connect", "menu:connect")]]
+    return text, kb
+
+
+async def picker(title: str, pre: str, tail: str = ""):
+    t = await _liquid_tickers(6)
+    if not t:
+        return "No liquid stocks to show right now. Try again soon.", []
+    return title, [[(x, f"{pre}:{x}{tail}") for x in t[i:i + 3]] for i in range(0, len(t), 3)]
+
+
+async def route(data: str, chat: int):
+    """callback_data -> (text, buttons) to edit in place, or None if unknown (stale)."""
+    k, _, rest = data.partition(":")
+    if data == "menu:home":
+        return await start_view(chat)
+    if data == "help:more":
+        return HELP_MORE, []
+    if data in TEXTS:
+        return TEXTS[data], NAV
+    if data in ("menu:stock", "go:research"):
+        out = await picker("Pick a stock to research.", "stk")
+    elif data == "go:trade":
+        out = await picker("Pick a stock to trade.", "buy", ":50")
+    else:
+        if k == "top" or data == "menu:top":
+            r = await reply_top(rest if k == "top" else "24h")
+        elif k == "stk" and rest:
+            await tick(chat, "lookup")
+            r = await reply_stock(rest)
+        elif k == "buy" and rest:
+            t, _, amt = rest.partition(":")
+            r = await reply_trade(f"{t} {amt}")
+        elif data == "menu:baskets":
+            r = await reply_basket("")
+        else:
+            return None
+        out = r[0], r[1]
+    return out[0], out[1] + [NAV]
+
+
+async def set_commands(bot) -> None:
+    from aiogram.types import BotCommand
+    await bot.set_my_commands([BotCommand(command=c, description=d) for c, d in BOT_COMMANDS])
+
+
 async def handle_plain_text(user_id: int, text: str) -> tuple[str, list, bytes | None]:
     """Same path as the Telegram text handler, without sending. Never returns empty text."""
     raw = (text or "").strip()
@@ -297,16 +367,25 @@ async def handle_plain_text(user_id: int, text: str) -> tuple[str, list, bytes |
 def build_dispatcher():
     """Build the Bot and Dispatcher with all handlers. Used by polling and the webhook."""
     from aiogram import Bot, Dispatcher
+    from aiogram.client.default import DefaultBotProperties
+    from aiogram.enums import ParseMode
+    from aiogram.exceptions import TelegramBadRequest
     from aiogram.filters import Command, CommandObject
     from aiogram.types import (BufferedInputFile, ErrorEvent, InlineKeyboardButton,
                                InlineKeyboardMarkup, KeyboardButton, LinkPreviewOptions,
-                               Message, ReplyKeyboardMarkup)
+                               CallbackQuery, Message, ReplyKeyboardMarkup)
 
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     if not token:
         raise SystemExit("TELEGRAM_BOT_TOKEN is not set (see .env.example)")
-    bot, dp = Bot(token), Dispatcher()
+    bot = Bot(token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    dp = Dispatcher()
     nopreview = LinkPreviewOptions(is_disabled=True)
+
+    def kbd(buttons):
+        rows = [[InlineKeyboardButton(text=l, **({"url": u} if u.startswith("http") else {"callback_data": u}))
+                 for l, u in (b if isinstance(b, list) else [b])] for b in buttons or []]
+        return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
     async def send(m: Message, text: str, buttons=None, reply=None, photo=None):
         if not (text or "").strip():
@@ -318,41 +397,55 @@ def build_dispatcher():
                 resize_keyboard=True,
             )
         elif buttons:
-            kb = InlineKeyboardMarkup(
-                inline_keyboard=[[InlineKeyboardButton(text=l, url=u)] for l, u in buttons]
-            )
+            kb = kbd(buttons)
         else:
             kb = None
         logging.info("outgoing reply len=%s buttons=%s reply_kb=%s photo=%s",
                      len(text), len(buttons or []), len(reply or []),
                      0 if not photo else len(photo))
         try:
-            await m.answer(text, reply_markup=kb, link_preview_options=nopreview)
+            await m.answer(fmt(text), reply_markup=kb, link_preview_options=nopreview)
         except Exception:
             logging.exception("send failed (len=%s)", len(text or ""))
-            await m.answer(ERR, link_preview_options=nopreview)
+            await m.answer(fmt(ERR), link_preview_options=nopreview)
         if photo:
             try:
                 await m.answer_photo(
                     BufferedInputFile(photo, filename="xstocks-portfolio.png"),
-                    caption="My xStocks • 24h",
+                    caption=fmt("My xStocks • 24h"),
                 )
             except Exception:
                 logging.exception("send_photo failed")
 
-    example_kb = ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text=q)] for q in EXAMPLES],
-        resize_keyboard=True,
-        input_field_placeholder="Ask about a tokenized stock…",
-    )
-
     @dp.message(Command("start"))
     async def _start(m: Message):
-        await m.answer(START, reply_markup=example_kb, link_preview_options=nopreview)
+        text, kb = await start_view(m.chat.id)
+        await m.answer(fmt(text), reply_markup=kbd(kb), link_preview_options=nopreview)
 
     @dp.message(Command("help"))
     async def _help(m: Message):
-        await m.answer(HELP, reply_markup=example_kb, link_preview_options=nopreview)
+        await m.answer(fmt(HELP_CORE), reply_markup=kbd([[("More", "help:more")]]), link_preview_options=nopreview)
+
+    @dp.callback_query()
+    async def _cb(q: CallbackQuery):
+        try:
+            await q.answer()
+        except Exception:
+            logging.warning("callback answer failed", exc_info=True)
+        msg = q.message
+        chat = msg.chat.id if msg else q.from_user.id
+        try:
+            out = await route(q.data or "", chat)
+            if out is None or not hasattr(msg, "edit_text"):
+                raise LookupError(q.data)
+            await msg.edit_text(fmt(out[0]), reply_markup=kbd(out[1]), link_preview_options=nopreview)
+        except TelegramBadRequest as e:
+            if "message is not modified" not in str(e):
+                logging.warning("callback edit failed: %s", e)
+                await q.bot.send_message(chat, fmt(EXPIRED))
+        except Exception:
+            logging.info("stale or failed callback %r", q.data, exc_info=True)
+            await q.bot.send_message(chat, fmt(EXPIRED))
 
     def mk(name):
         async def h(m: Message, command: CommandObject):
@@ -362,6 +455,8 @@ def build_dispatcher():
                 logging.warning("typing action failed", exc_info=True)
             text, buttons, reply, photo = await HANDLERS[name](command.args or "")
             await send(m, text, buttons, reply, photo)
+            if name == "stock" and command.args:
+                await tick(m.chat.id, "lookup")
         return h
 
     for n in HANDLERS:
@@ -384,7 +479,7 @@ def build_dispatcher():
         logging.exception("handler error", exc_info=event.exception)
         msg = event.update.message
         if msg:
-            await msg.answer(ERR)
+            await msg.answer(fmt(ERR))
         return True
 
     return bot, dp
@@ -395,7 +490,8 @@ async def main() -> None:
     bot, dp = build_dispatcher()
     me = await bot.get_me()
     logging.info("polling as @%s", me.username)
-    await dp.start_polling(bot)
+    await set_commands(bot)
+    await dp.start_polling(bot, allowed_updates=["message", "callback_query"])
 
 
 if __name__ == "__main__":

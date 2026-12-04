@@ -88,6 +88,10 @@ def _save_mints() -> None:
 _load_mints()
 
 
+def footer() -> str:
+    return f"Data: CoinGecko · {time.strftime('%H:%M', time.gmtime())} UTC"
+
+
 def stale_note() -> str | None:
     """Set only when market data was served from an expired cache after a failed refresh."""
     if not _uni_served_stale or _uni_data is None or not _uni_fetched_at:

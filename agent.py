@@ -8,6 +8,7 @@ import httpx
 
 import coingecko as _cg  # loads .env
 import card
+import store
 from tools import TOOL_SCHEMAS, run_tool
 
 SYSTEM = """You are StockGecko, a tokenized stock desk inside Telegram.
@@ -18,7 +19,7 @@ Rules:
 - Reason over the tool data in your own words. Compare momentum vs liquidity, use why when a move may be stock-specific vs sector-wide, and flag risks that appear in the numbers (for example a large 30d drawdown). Keep that reasoning brief. Still use only tool numbers.
 - Format replies as short lines, one item per line. No long paragraphs and no numbered list of mixed points.
 - Buy buttons are attached automatically; you never move funds or hold keys.
-- End data answers with "Data: CoinGecko".
+- Do not write a "Data:" footer; it is added for you.
 - On trade, basket, or recommendation replies, add "Not financial advice".
 - If the question is off-topic, steer back to tokenized stocks.
 
@@ -49,15 +50,23 @@ NO_LLM = ("I can't chat without an AI key, but the commands work: "
 FAIL = "The assistant is unavailable right now. Try a command like /top or /stock NVDA (see /help)."
 
 SERV_BASE = os.getenv("SERV_BASE_URL", "https://inference-api.openserv.ai/v1").rstrip("/")
-SERV_MODEL = os.getenv("SERV_MODEL", "gpt-5.4-mini")
+SERV_MODEL = os.getenv("SERV_MODEL", "").strip()
 MAX_BUTTONS = 8
-_history: dict[int, list[dict]] = {}
 
 
-def _remember(uid: int, user: str, reply: str) -> None:
-    h = _history.setdefault(uid, [])
-    h += [{"role": "user", "content": user}, {"role": "assistant", "content": reply}]
-    _history[uid] = h[-8:]
+async def _load(uid: int) -> list:
+    try:
+        return await store.get(f"hist:{uid}") or []
+    except Exception:
+        return []
+
+
+async def _remember(uid: int, hist: list, user: str, reply: str) -> None:
+    try:
+        await store.set(f"hist:{uid}", (hist + [{"role": "user", "content": user},
+                                                  {"role": "assistant", "content": reply}])[-8:], ttl=600)
+    except Exception:
+        logging.warning("history save failed", exc_info=True)
 
 
 EMPTY = "I couldn't put that into words. Try /stock NVDA or /help."
@@ -100,49 +109,63 @@ def _maybe_card(name: str, result: dict, photos: list) -> dict:
     return result
 
 
-async def _ask_serv(key: str, uid: int, text: str, buttons: list, photos: list) -> str:
+def _json_call(text: str):
+    try:
+        d = json.loads(text.strip().strip("`").removeprefix("json").strip())
+        return (d["tool"], d.get("args") or {}) if isinstance(d, dict) and "tool" in d else None
+    except (ValueError, KeyError):
+        return None
+
+
+async def _ask_serv(key: str, hist: list, text: str, buttons: list, photos: list) -> str:
+    global SERV_MODEL
     tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
                                                "parameters": t["input_schema"]}} for t in TOOL_SCHEMAS]
-    msgs = [{"role": "system", "content": SYSTEM}, *_history.get(uid, []), {"role": "user", "content": text}]
+    msgs = [{"role": "system", "content": SYSTEM}, *hist, {"role": "user", "content": text}]
+    native, auth = True, {"Authorization": f"Bearer {key}"}
     async with httpx.AsyncClient(timeout=60) as c:
-        for step in range(5):
-            r = await c.post(f"{SERV_BASE}/chat/completions",
-                             headers={"Authorization": f"Bearer {key}"},
-                             json={"model": SERV_MODEL, "messages": msgs, "tools": tools,
-                                   "max_completion_tokens": 800})
+        if not SERV_MODEL:
+            r = await c.get(f"{SERV_BASE}/models", headers=auth)
             r.raise_for_status()
-            body = r.json()
-            ch = (body.get("choices") or [None])[0] or {}
-            m = ch.get("message") or {}
-            calls = m.get("tool_calls") or []
-            visible = _message_text(m)
-            logging.info(
-                "serv step=%s finish=%s calls=%s content_len=%s content_type=%s",
-                step, ch.get("finish_reason"), len(calls), len(visible), type(m.get("content")).__name__,
-            )
+            first = ((r.json().get("items") or [{}])[0])
+            SERV_MODEL = first.get("id") or first.get("name") or ""
+        for step in range(4):
+            body = {"model": SERV_MODEL, "messages": msgs, "max_tokens": 300}
+            if native:
+                body["tools"] = tools
+            r = await c.post(f"{SERV_BASE}/chat/completions", headers=auth, json=body)
+            if r.status_code == 400 and native:  # tools unsupported: JSON {"tool","args"} fallback
+                native = False
+                msgs[0]["content"] += ('\nTo use a tool reply with ONLY JSON {"tool": name, "args": {...}}. Tools: '
+                                       + json.dumps([t["function"] for t in tools]))
+                continue
+            r.raise_for_status()
+            m = (((r.json().get("choices") or [None])[0]) or {}).get("message") or {}
+            visible, calls = _message_text(m), m.get("tool_calls") or []
+            if not native:
+                j = _json_call(visible)
+                calls = [{"id": "j", "function": {"name": j[0], "arguments": json.dumps(j[1])}}] if j else []
             if not calls:
-                if not visible:
-                    logging.warning("serv returned no text and no tool calls (finish=%s)", ch.get("finish_reason"))
-                    return EMPTY
-                return visible
+                return visible or EMPTY
             msgs.append({"role": "assistant", "content": m.get("content") or visible or None,
-                         "tool_calls": calls})
+                         **({"tool_calls": calls} if native else {})})
             for tc in calls:
                 try:
                     args = json.loads((tc.get("function") or {}).get("arguments") or "{}")
                 except ValueError:
                     args = {}
                 name = (tc.get("function") or {}).get("name") or ""
-                res = _strip(_maybe_card(name, await run_tool(name, args), photos), buttons)
-                msgs.append({"role": "tool", "tool_call_id": tc.get("id") or "", "content": json.dumps(res)})
+                res = json.dumps(_strip(_maybe_card(name, await run_tool(name, args), photos), buttons))
+                msgs.append({"role": "tool", "tool_call_id": tc.get("id") or "", "content": res} if native
+                            else {"role": "user", "content": "Tool result: " + res})
     return "I couldn't finish that. Try a command like /stock NVDA."
 
 
-async def _ask_anthropic(key: str, uid: int, text: str, buttons: list, photos: list) -> str:
+async def _ask_anthropic(key: str, hist: list, text: str, buttons: list, photos: list) -> str:
     from anthropic import AsyncAnthropic
     client = AsyncAnthropic(api_key=key)
     model = os.getenv("LLM_MODEL", "claude-sonnet-5-5")
-    msgs = [*_history.get(uid, []), {"role": "user", "content": text}]
+    msgs = [*hist, {"role": "user", "content": text}]
     for _ in range(5):
         resp = await client.messages.create(model=model, max_tokens=600, system=SYSTEM,
                                             tools=TOOL_SCHEMAS, messages=msgs)
@@ -166,20 +189,31 @@ async def ask(user_id: int, text: str) -> tuple[str, list, bytes | None]:
         return NO_LLM, [], None
     buttons: list = []
     photos: list = []
-    try:
-        reply = await (_ask_serv(serv, user_id, text, buttons, photos) if serv
-                       else _ask_anthropic(ant, user_id, text, buttons, photos))
-    except Exception:
-        logging.exception("agent.ask failed for user_id=%s", user_id)
+    hist, reply = await _load(user_id), None
+    for fn, k, tries in ((_ask_serv, serv, 2), (_ask_anthropic, ant, 1)):
+        for _ in range(tries if k else 0):
+            try:
+                reply = await fn(k, hist, text, buttons, photos)
+                break
+            except Exception as e:
+                logging.warning("agent %s failed: %s", fn.__name__, e)
+                buttons.clear(); photos.clear()
+                if getattr(getattr(e, "response", None), "status_code", 0) == 402:
+                    break  # out of credit: no retry
+        if reply:
+            break
+    if not reply:
         return FAIL, [], None
     reply = (reply or "").strip() or FAIL
+    reply = "\n".join(l for l in reply.splitlines() if not l.startswith("Data:")).rstrip()
     note = _cg.stale_note()
     if note and note.lower() not in reply.lower():
-        reply = reply.rstrip() + "\n" + note
+        reply += "\n" + note
+    reply += "\n\n" + _cg.footer()
     photo = photos[-1] if photos else None
     logging.info("agent.ask reply_len=%s buttons=%s photo=%s",
                  len(reply), len(buttons), 0 if not photo else len(photo))
-    _remember(user_id, text, reply)
+    await _remember(user_id, hist, text, reply)
     seen, out = set(), []
     for b in buttons:
         if b[1] not in seen:
