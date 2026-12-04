@@ -407,13 +407,13 @@ async def reply_alerts(arg: str, chat: int):
         logging.exception("alerts listing failed")
         return _ok(NO_STORE)
     if not w and not tg:
-        return _ok("No alerts yet.\n/watch NVDA — alert on a 5% move\n/target TSLA 250 above — price alert",
-                   [[("👁 Watch a stock", "go:watch")]])
+        return _ok("No alerts yet. Tap below to start.", [[("👁 Watch a stock", "go:watch")], [("☀️ Daily brief", "go:sub")]])
     lines = ["Your alerts:"] + [f"👁 {t}  ±{c['pct']:g}% in 24h" for t, c in w.items()]
     lines += [f"🎯 {t}  {c['dir']} {usd(c['level'])}" for t, c in tg.items()]
     lines.append("Remove: tap below, or /unwatch TICKER. Stop all: /stop")
     btn = [(f"🗑 {t}", f"unw:{t}") for t in w] + [(f"🗑 {t} 🎯", f"unt:{t}") for t in tg]
-    return _ok("\n".join(lines), [btn[i:i + 3] for i in range(0, min(len(btn), 9), 3)])
+    return _ok("\n".join(lines), [btn[i:i + 3] for i in range(0, min(len(btn), 9), 3)]
+               + [[("👁 Watch another", "go:watch"), ("☀️ Daily brief", "go:sub")]])
 
 
 async def reply_unwatch(arg: str, chat: int):
@@ -435,6 +435,9 @@ async def reply_stop(arg: str, chat: int):
     return _ok("All alerts stopped. Start again anytime with /watch.")
 
 
+HOURS = [[(f"{h}:00", f"sub:{h}") for h in row] for row in ((6, 7, 8), (9, 12, 18))]
+
+
 async def reply_subscribe(arg: str, chat: int):
     h = _num(arg.split()[0].split(":")[0]) if arg.split() else 8
     if h is None or h != int(h) or not 0 <= h <= 23:
@@ -445,8 +448,8 @@ async def reply_subscribe(arg: str, chat: int):
     except Exception:
         logging.exception("subscribe failed")
         return _ok(NO_STORE)
-    head = f"✅ Daily brief at {int(h):02d}:00 UTC. Change it: /subscribe 7\nHere's today's:\n\n"
-    return _ok(head + b[0], b[1]) if b else _ok(head + "Not enough fresh data right now.")
+    head = f"✅ Daily brief at {int(h):02d}:00 UTC (Nigeria is UTC+1). Change the time:\nHere's today's:\n\n"
+    return _ok(head + b[0], b[1][:-1] + HOURS + b[1][-1:]) if b else _ok(head + "Not enough fresh data right now.", HOURS)
 
 
 async def reply_unsubscribe(arg: str, chat: int):
@@ -559,6 +562,10 @@ async def route(data: str, chat: int):
         elif data == "go:watch":
             out = await picker("Pick a stock to watch.", "wat")
             return out[0], out[1] + [NAV]
+        elif data == "go:sub":
+            return "☀️ Daily brief: top movers and your watchlist, once a day. Pick a time (UTC; Nigeria is UTC+1).", HOURS + NAV
+        elif k == "sub" and rest.isdigit():
+            r = await reply_subscribe(rest, chat)
         elif data == "unsub:daily":
             return (await reply_unsubscribe("", chat))[0], NAV
         elif k == "mute" and rest:
