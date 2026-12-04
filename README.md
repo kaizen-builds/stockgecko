@@ -1,50 +1,83 @@
-# StockGecko
+# 🦎 StockGecko
 
-Your tokenized stock desk, inside Telegram.
+A Telegram bot for researching tokenized stocks on Solana and buying them without leaving the chat. [@Stockgecko_bot](https://t.me/Stockgecko_bot)
 
-Ask about any stock in plain words, research it with live CoinGecko data, get a ready-to-sign trade, and sign it in your own wallet.
+Built for the Superteam x CoinGecko hackathon, "Long Tail: AI Agents with CoinGecko Data".
 
-Ask → Research → Prepare → Sign in your wallet
+Tokenized stocks (NVDA, TSLA, SNDK and friends, issued as xStocks) trade on Solana all day, every day. But finding out what moved, whether it's liquid, and how to actually buy it means jumping between a data site, a DEX and a wallet. I wanted that whole loop to happen in one chat, with one rule I would not bend: **the numbers come from CoinGecko, never from a language model, and the bot never touches your keys.**
 
-A Telegram bot for tokenized stocks on Solana. CoinGecko is the only source of market numbers. The bot never holds funds or signs; you sign in your own wallet.
+![Architecture](docs/architecture.svg)
 
-## Features
-- `/top [24h|7d|30d]` top 5 gainers
-- `/stock TICKER` price, 24h/7d/30d change, market cap, volume, plus swap buttons
-- `/why TICKER` compares a stock's 24h move with the average of the whole universe and says **stock-specific** or **sector-wide** (stock-specific when it is 2+ points from the average)
-- `/basket T1 T2 T3 [usd]` equal-weight basket with blended performance and per-leg Jupiter links
-- `/trade TICKER [usd]` Jupiter and Phantom swap links; with an amount it also fetches a Jupiter quote and warns when it differs from the CoinGecko price by more than 2%
-- `/portfolio ADDRESS` read-only tokenized-stock holdings in a Solana wallet (values from CoinGecko). If the wallet holds xStocks, the bot also sends a shareable 1200×675 PNG card (top 5 holdings, total value, and 24h change in $ and % — not lifetime PnL; there is no cost basis). Pasting a bare address does the same. No card is sent when the wallet has no xStocks.
-- Plain-English questions via an LLM (optional), including “best stock to buy” (3 liquid momentum picks, with reasons) and “how many stocks can I trade”. All slash commands work with no LLM key.
+## What it does
+
+- **Research.** Ask in plain words ("how's nvda?") or use `/stock NVDA`. You get price, 24h/7d/30d change, market cap and volume.
+- **Why it moved.** `/why TSLA` compares a stock's 24h move with the average of the whole universe and says whether it's stock-specific or sector-wide.
+- **Top movers and baskets.** `/top` for gainers, `/basket NVDA TSLA AAPL 30` for an equal-weight basket with blended performance.
+- **Alerts.** `/watch tsla 5` pings you when it moves 5% in 24h. `/target tsla above 450` pings you when the price crosses a level, and can attach a buy: when it hits, you get a "Review $25 buy" button.
+- **Daily brief.** `/subscribe`, pick your timezone and hour, and get top and bottom movers plus your watchlist once a day. No typing needed after setup.
+- **Wallet link.** `/connect` opens a page where you prove you own a Solana wallet by signing a message. Nothing is spent.
+- **Buying.** Pick a stock and an amount, confirm in the chat, then approve in your wallet. The bot never signs for you.
+- **Portfolio.** `/portfolio` reads your linked wallet and values your xStocks with CoinGecko prices. It also makes a shareable card image.
+- **Log.** `/log` shows what the bot did and what you approved.
 
 ## How the CoinGecko API is used
-All CoinGecko calls live in `coingecko.py`. The stock universe is cached for 90 seconds and shared across users (concurrent requests share one in-flight fetch). On HTTP 429 the client waits 5s, then 15s, and retries; if the refresh still fails, the last good snapshot is served with a note such as "Data may be up to N min old.":
-- `GET /coins/categories/list` used once to confirm the category slug (`xstocks-ecosystem` = "BackedFi xStocks Ecosystem")
-- `GET /coins/markets` (category, `price_change_percentage=24h,7d,30d`) builds the stock universe
-- `GET /coins/{id}` finds the Solana mint and decimals (cached 24h, also written to `mint_cache.json` so restarts don't re-fetch)
-- `GET /coins/list?include_platform=true` (cached 24h) builds a mint→stock map for the whole universe in one call, used by `/portfolio`
 
-Every price, percent, market cap and volume shown comes from these calls in the same request. Derived figures are the Jupiter quote gap in `/trade` (labelled as a Jupiter quote) and the portfolio 24h dollar change, which is computed from CoinGecko 24h percentages and current values — not lifetime PnL; there is no cost basis.
+CoinGecko is the only source of market numbers. Every price, percent change, market cap and volume you see was fetched from CoinGecko in the same request that produced the message. All calls live in `coingecko.py`.
+
+| Endpoint | What I use it for |
+|---|---|
+| `/coins/markets` (xStocks category, 24h/7d/30d changes) | The stock universe: prices, changes, market cap, volume. Powers `/stock`, `/top`, `/basket`, `/why`, alerts and the daily brief |
+| `/coins/categories/list` | Confirming the xStocks category slug |
+| `/coins/{id}` | Finding each token's Solana mint and decimals |
+| `/coins/list?include_platform=true` | Mapping mints to stocks in one call, so `/portfolio` can value a wallet |
+| `/simple/price` | SOL price, only to estimate network fees on the approve page |
+
+Things I did to be a good API citizen: the universe is cached for 90 seconds and shared across users, concurrent requests share one in-flight fetch, 429s back off and retry, and if a refresh fails the last good snapshot is served with a note saying how old it is.
+
+Things I did to keep the numbers honest:
+
+- The language model (OpenServ) only handles chat and wording. It is never asked for a number.
+- Alerts, the daily brief and the cron jobs use no language model at all.
+- Thin or fake-looking markets are filtered out (volume under $250k or market cap under $1M, and wrapped duplicates like WNVDA when NVDA exists).
+- Data messages end with `Data: CoinGecko · HH:MM UTC`.
+
+The portfolio card's "24h change" is computed from CoinGecko's 24h percentages and your current holdings. It is not lifetime profit, because there is no cost basis.
 
 ## How Solana is used
-Tokenized stocks (xStocks) are SPL tokens. The bot looks up each token's Solana mint on CoinGecko and builds `https://jup.ag/swap/USDC-<mint>` and a Phantom deep link. It optionally reads a public Jupiter quote (`lite-api.jup.ag/swap/v1/quote`, USDC to token) for the price check. The bot never holds keys, never signs, and never moves funds: the swap happens in the user's own wallet. `/portfolio <address>` is read-only: it calls Solana mainnet RPC (`getTokenAccountsByOwner` on the Token and Token-2022 programs, jsonParsed) using `SOLANA_RPC_URL` or `https://api.mainnet-beta.solana.com`, matches mints to the CoinGecko universe, and values holdings with CoinGecko prices. Pasting a bare Solana address does the same thing.
 
-## Run
+- **Wallet ownership.** The link page asks Phantom, Solflare or Backpack to sign a one-time message. The server verifies the ed25519 signature (PyNaCl). No transaction, no fee.
+- **Reading the chain.** Solana RPC gives token accounts and balances for `/portfolio`, the USDC and SOL balance check before a buy, and token decimals when CoinGecko doesn't have them.
+- **Swaps.** The approve page asks Jupiter for a quote and an unsigned transaction. Before your wallet opens, the page dry-runs it with `simulateTransaction`, checks you have enough USDC and SOL (including rent for a new token account), and compares Jupiter's price against CoinGecko's. If they're more than 10% apart, the order is blocked.
+- **Signing.** Your wallet signs and sends the transaction. The server and the bot never hold a key.
+- **Guard rails.** Per-order and per-day spending limits ($250 and $1,000 by default), a priority fee cap, and orders that expire after 10 minutes.
+
+## Stack
+
+Python and aiogram 3, running as Vercel serverless functions behind a Telegram webhook. Upstash Redis keeps watchlists, targets, orders and settings. GitHub Actions calls a protected `/api/cron` endpoint every 5 minutes for alerts and every 30 minutes for the daily brief. OpenServ is the chat model. Jupiter does swap routing.
+
+## Run it yourself
+
 ```
 python -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env   # fill in values
-python bot.py
+cp .env.example .env     # fill in your own values
+python bot.py            # local long polling
 ```
-Keys: `TELEGRAM_BOT_TOKEN` (from @BotFather). A CoinGecko key is optional; without one the bot uses the public endpoint and relies on the 90s cache, stale fallback, and on-disk mint cache. `COINGECKO_API_KEY` + `COINGECKO_PLAN=demo` can be set if you have a demo key.
-Optional chat: `SERV_API_KEY` (OpenServ, OpenAI-compatible) or `ANTHROPIC_API_KEY` (`LLM_MODEL`, default `claude-sonnet-5-5`).
-`STOCK_CATEGORIES` is a comma-separated list of CoinGecko category ids.
 
-## Deploy
-It is a long-polling worker (no web port). Any free worker host works: Railway, Render (background worker) or Fly.io. Start command `python bot.py` (see `Procfile`); set the env vars above in the host's dashboard. Run only one instance per bot token.
+For production, deploy the repo to Vercel, set the variables from `.env.example`, then register the webhook once by opening `/api/webhook?register=<TELEGRAM_WEBHOOK_SECRET>`. Add `APP_URL` and `CRON_SECRET` as GitHub Actions secrets so the alert and brief jobs can run.
 
-## Safety
-No secrets in the repo (`.env` is gitignored). Not financial advice.
+Only `TELEGRAM_BOT_TOKEN` is needed for the basics. A CoinGecko key is optional but recommended. No keys are in this repo and `.env` is gitignored.
 
-## Deploy on Vercel (webhook)
-Production runs as a Python serverless function at `/api/webhook` (see `vercel.json`, `maxDuration` 60s). Locally, `python bot.py` still uses long polling. Set `TELEGRAM_BOT_TOKEN`, `COINGECKO_API_KEY`, `COINGECKO_PLAN`, `SERV_API_KEY`, and `TELEGRAM_WEBHOOK_SECRET` in the Vercel project, then point Telegram at the production webhook URL with that secret (`setWebhook` + `secret_token`). The webhook checks the `X-Telegram-Bot-Api-Secret-Token` header. Run only one receiver at a time (either the webhook or a single local poller). On Vercel, `mint_cache.json` is written under `/tmp` and per-user chat history is per-instance and ephemeral. The portfolio card is rendered in memory (Pillow) in a banknote/engraving style. The default colorway is emerald-green paper with gold ink (optional navy via `colorway="navy"`), using bundled Playfair Display and Inter fonts (SIL Open Font License 1.1, in `assets/fonts/`) and an etched `assets/logo.png` medallion. `assets/**` is included in the Vercel function bundle.
+## Known limits
+
+- Phantom may show a "dApp could be malicious" warning on the approve page. That's its standard check for a new domain, and it clears after a review. I'm not hiding it.
+- Only tokens in CoinGecko's xStocks category are covered.
+- Buying needs a little SOL for fees and USDC for the trade. The approve page tells you if you're short instead of letting the wallet fail.
+- Telegram's in-app browser has no wallet, so the wallet pages offer deep links into Phantom, Solflare and Backpack, or a link to copy into your wallet's browser.
+- I deliberately didn't build a sell command. Selling stays in your wallet.
+
+Not financial advice. Data: CoinGecko API. Not affiliated with CoinGecko.
+
+## Screenshots
+
+<!-- add 2-4 screenshots: stock card, alert, daily brief, approve page -->
