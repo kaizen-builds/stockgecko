@@ -27,6 +27,10 @@ async def set(k, v, ttl=None):
     await _cmd("SET", k, json.dumps(v), *(("EX", ttl) if ttl else ()))
 
 
+async def delete(k):
+    await _cmd("DEL", k)
+
+
 async def hset(k, f, v):
     await _cmd("HSET", k, f, json.dumps(v))
 

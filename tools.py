@@ -43,7 +43,8 @@ async def top_stocks(period: str = "24h", limit: int = 5, direction: str = "gain
 async def lookup_stock(symbol: str) -> dict:
     s = await cg.find(symbol)
     if not s:
-        return _out({"error": f"stock not found: {symbol}"})
+        sug = await cg.suggest(symbol)
+        return _out({"error": f"stock not found: {symbol}", **({"did_you_mean": sug} if sug else {})})
     return _out(dict(s))
 
 

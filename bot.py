@@ -30,6 +30,8 @@ HELP_MORE = (HELP_CORE + "\n/portfolio ADDRESS — tokenized-stock holdings (rea
              "\n\nYou always sign in your own wallet. This desk never holds funds or signs for you.")
 EXPIRED = "That's expired, try again."
 NAV = [("« Menu", "menu:home")]
+WATCH_DEFAULT_PCT = 5
+_UNITS = {"usd", "usdc", "dollar", "dollars", "buck", "bucks", "$"}
 CHECK = (("lookup", "Look up a stock"), ("watch", "Watch a stock"), ("connect", "Connect a wallet"))
 TEXTS = {
     "menu:portfolio": "Send /portfolio ADDRESS, or paste a Solana wallet address. Read-only.",
@@ -273,6 +275,39 @@ HANDLERS = {"top": reply_top, "stock": reply_stock, "why": reply_why,
             "basket": reply_basket, "trade": reply_trade, "portfolio": reply_portfolio}
 
 
+def take_amount(toks):
+    """'50', '$50', '50 usd', '50 bucks' at the end -> (amount, remaining tokens)."""
+    t = list(toks)
+    if len(t) > 1 and t[-1].lower() in _UNITS:
+        t.pop()
+    v = _num(t[-1].lstrip("$")) if t else None
+    return (v, t[:-1]) if v and v > 0 else (None, list(toks))
+
+
+async def run(name: str, arg: str, chat: int):
+    """Normalize amounts, remember last_amount, offer 'Did you mean X?' before a handler runs."""
+    if name in ("trade", "basket"):
+        amt, rest = take_amount(arg.replace(",", " ").split())
+        try:
+            if amt:
+                await store.hset(f"user:{chat}", "last_amount", amt)
+            elif name == "trade" and rest:
+                amt = (await store.hgetall(f"user:{chat}")).get("last_amount")
+        except Exception:
+            logging.warning("last_amount unavailable", exc_info=True)
+        arg = " ".join(rest + ([f"{amt:g}"] if amt and rest else []))
+    tok = arg.split()[0] if name in ("stock", "why", "trade") and arg.strip() else ""
+    if tok and not await coingecko.find(tok):
+        s = await coingecko.suggest(tok)
+        if s:
+            try:
+                await store.set(f"pend:{chat}", {"cmd": name, "arg": arg.replace(tok, s, 1)}, ttl=600)
+            except Exception:
+                logging.warning("pending save failed", exc_info=True)
+            return _ok(f"Did you mean {s}?", [[("Yes", f"yes:{s}"), ("No", f"no:{s}")]])
+    return await HANDLERS[name](arg)
+
+
 async def tick(chat: int, key: str) -> None:
     try:
         ck = (await store.hgetall(f"user:{chat}")).get("checklist") or {}
@@ -291,7 +326,7 @@ async def start_view(chat: int):
     except Exception:
         logging.warning("user state unavailable", exc_info=True)
     ck = u.get("checklist") or {}
-    text = "What do you want to do?\n\n" + "\n".join(("✅ " if ck.get(k) else "⬜ ") + t for k, t in CHECK)
+    text = "What do you want to do?\n\n" + "\n".join(("🟢 " if ck.get(k) else "⚪ ") + t for k, t in CHECK)
     kb = [[("Research", "go:research"), ("Trade", "go:trade"), ("Track", "go:track")],
           [("How's NVDA?", "stk:NVDA")], [("Top this week", "top:7d")], [("AI basket", "menu:baskets")],
           [("Top", "menu:top"), ("Stock", "menu:stock"), ("Baskets", "menu:baskets")],
@@ -330,6 +365,15 @@ async def route(data: str, chat: int):
             r = await reply_trade(f"{t} {amt}")
         elif data == "menu:baskets":
             r = await reply_basket("")
+        elif k == "no":
+            return "No problem. Send the exact ticker, like /stock NVDA.", NAV
+        elif k == "yes":
+            p = await store.get(f"pend:{chat}")
+            if not p or rest not in p["arg"].split():
+                return None
+            r = await run(p["cmd"], p["arg"], chat)
+            if p["cmd"] == "stock":
+                await tick(chat, "lookup")
         else:
             return None
         out = r[0], r[1]
@@ -453,7 +497,7 @@ def build_dispatcher():
                 await m.bot.send_chat_action(m.chat.id, "typing")
             except Exception:
                 logging.warning("typing action failed", exc_info=True)
-            text, buttons, reply, photo = await HANDLERS[name](command.args or "")
+            text, buttons, reply, photo = await run(name, command.args or "", m.chat.id)
             await send(m, text, buttons, reply, photo)
             if name == "stock" and command.args:
                 await tick(m.chat.id, "lookup")

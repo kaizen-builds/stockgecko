@@ -1,5 +1,6 @@
 """CoinGecko data layer. The only module that calls CoinGecko."""
 import asyncio
+import difflib
 import json
 import math
 import os
@@ -258,6 +259,22 @@ async def find(query: str) -> dict | None:
         if tier:
             return max(tier, key=lambda s: s["market_cap_usd"] or 0)
     return None
+
+
+async def suggest(query: str) -> str | None:
+    """Fuzzy ticker guess from runtime aliases (tickers + names). None if unsure."""
+    q = (query or "").strip().lstrip("$").lower()
+    if not q:
+        return None
+    keys: dict[str, str] = {}
+    for s in await universe():
+        keys[s["ticker"].lower()] = s["ticker"]
+        n = (s["name"] or "").lower().replace("xstock", "").replace("()", "").strip()
+        for k in (n, n.split()[0] if n else ""):
+            if k:
+                keys.setdefault(k, s["ticker"])
+    m = difflib.get_close_matches(q, list(keys), n=1, cutoff=0.75)
+    return keys[m[0]] if m else None
 
 
 def _mint_fresh(row: dict) -> bool:
