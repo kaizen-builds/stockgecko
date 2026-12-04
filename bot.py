@@ -10,6 +10,7 @@ import secrets
 import alerts
 import card
 import coingecko  # loads .env
+import policy
 import store
 import tools
 
@@ -28,7 +29,7 @@ HELP_CORE = (
     "/stock TICKER — price, changes, market cap\n"
     "/why TICKER — stock-specific or sector-wide?\n"
     "/basket T1 T2 [usd] — a mix, with swap links\n"
-    "/trade TICKER [usd] — a ready-to-sign swap link"
+    "/buy TICKER [usd] — buy with one confirm"
 )
 HELP_MORE = (HELP_CORE + "\n/portfolio ADDRESS — tokenized-stock holdings (read-only)"
              "\n/watch TICKER [PCT] — alert on a 24h move"
@@ -60,7 +61,7 @@ BOT_DESCRIPTION = (
     "Why is NVDA moving today?\n"
     "Build me a $100 mix of NVDA, AAPL, TSLA\n"
     "Top gainers this week\n\n"
-    "Commands: /top, /stock, /why, /basket, /trade, /portfolio\n\n"
+    "Commands: /top, /stock, /why, /basket, /buy, /portfolio\n\n"
     "This bot never holds funds or signs for you. Not financial advice."
 )
 
@@ -71,7 +72,7 @@ BOT_COMMANDS = [
     ("stock", "Research one stock"),
     ("why", "Stock-specific or sector-wide?"),
     ("basket", "Build a mix with swap links"),
-    ("trade", "Get a ready-to-sign swap link"),
+    ("buy", "Buy a stock in a few taps"),
     ("portfolio", "Read tokenized stocks in a wallet"),
     ("watch", "Alert me when a stock moves"),
     ("target", "Alert me at a price level"),
@@ -160,7 +161,7 @@ def _foot(*extras: str) -> str:
 
 HINT_BASKET = "Change it: /basket NVDA AAPL TSLA 100"
 HINT_STOCK = "Or type /stock TICKER, e.g. /stock NVDA."
-HINT_TRADE = "Or type /trade TICKER [usd], e.g. /trade TSLA 50."
+HINT_TRADE = "Or type /buy TICKER [usd], e.g. /buy TSLA 50."
 
 
 async def _liquid_tickers(n: int) -> list[str]:
@@ -304,6 +305,61 @@ async def reply_trade(arg: str = ""):
     return _ok("\n".join(lines) + _foot(NFA), t["buttons"])
 
 
+async def reply_buy(arg: str, chat: int):
+    toks = arg.replace(",", " ").split()
+    if not toks:
+        title, kb = await picker("Pick a stock to buy.", "buy", ":50")
+        return _ok(title, kb)
+    amt = _num(toks[1].lstrip("$")) if len(toks) > 1 else 50.0
+    if not amt or not 1 <= amt <= 100000:
+        return _ok("Usage: /buy TICKER [USD], e.g. /buy NVDA 50")
+    try:
+        w = await store.get(f"wallet:{chat}")
+    except Exception:
+        w = None
+    if not w:
+        return _ok("Link your wallet first. It takes one tap and you only do it once.", [[("🔗 Link wallet", "go:connect")]])
+    s = await coingecko.find(toks[0])
+    if not s:
+        return _ok(f"I don't know {toks[0].upper()}. Try /stock {toks[0].upper()}.")
+    t = s["ticker"]
+    if (s.get("volume_24h_usd") or 0) < tools.VOL_FLOOR:
+        return _ok(f"{t} has too little trading right now to price safely, so I won't prepare a buy.")
+    q = await tools.trade_link(t, amt)
+    if "error" in q:
+        return _ok(q["error"])
+    lines = [f"💸 Buy {usd(amt)} of {t}", f"Price (CoinGecko): {usd(q['price_usd'])}  ≈ {_fmt_units(amt / q['price_usd'])} {t}"]
+    j = q.get("jupiter") or {}
+    if "jupiter_price_usd" in j:
+        lines.append(f"Jupiter quote: {usd(j['jupiter_price_usd'])} ({pct(j['price_gap_pct'])} vs CoinGecko)")
+        if j.get("warning"):
+            lines.append("⚠️ " + j["warning"])
+    else:
+        lines.append("Price check unavailable right now.")
+    lines.append(f"Wallet: {w['pubkey'][:4]}…{w['pubkey'][-4:]}\nYou approve in your own wallet. {NFA}")
+    amts = [(f"${a}" + (" ✓" if a == amt else ""), f"buy:{t}:{a}") for a in (25, 50, 100)]
+    return _ok("\n".join(lines) + _foot(), [[(f"✅ Confirm {usd(amt)}", f"cfm:{t}:{amt:g}")], amts, [("✖ Cancel", "menu:home")]])
+
+
+async def reply_confirm(rest: str, chat: int):
+    t, _, a = rest.partition(":")
+    amt = _num(a)
+    w = await store.get(f"wallet:{chat}")
+    if not amt or not w:
+        return None
+    why = await policy.check(chat, amt)  # always before any order or link
+    if why:
+        return _ok("🛑 " + why, [[("🏠 Menu", "menu:home")]])
+    q = await tools.trade_link(t, amt)
+    if "error" in q:
+        return _ok(q["error"])
+    oid = secrets.token_urlsafe(8)
+    await store.set(f"order:{oid}", {"chat": chat, "ticker": t, "mint": q["mint"], "usd": amt, "wallet": w["pubkey"]}, ttl=600)
+    await policy.record(chat, amt)
+    return _ok(f"✅ Order ready: {usd(amt)} of {t}. Valid 10 minutes.\nOpen the swap and approve in your wallet. I never sign for you." + _foot(), q["buttons"])
+
+
+
 def _fmt_units(v) -> str:
     if v is None:
         return "n/a"
@@ -348,7 +404,7 @@ async def reply_portfolio(arg: str = ""):
 
 
 HANDLERS = {"top": reply_top, "stock": reply_stock, "why": reply_why,
-            "basket": reply_basket, "trade": reply_trade, "portfolio": reply_portfolio}
+            "basket": reply_basket, "portfolio": reply_portfolio}
 
 NO_STORE = "Alerts aren't available right now. Try again in a moment."
 
@@ -489,7 +545,7 @@ async def reply_connect(arg: str, chat: int):
                [[("🔗 Open wallet page", f"{APP_URL}/connect.html?t={tok}")]])
 
 
-CHAT_HANDLERS = {"connect": reply_connect, "subscribe": reply_subscribe, "unsubscribe": reply_unsubscribe, "watch": reply_watch, "target": reply_target, "alerts": reply_alerts,
+CHAT_HANDLERS = {"buy": reply_buy, "trade": reply_buy, "connect": reply_connect, "subscribe": reply_subscribe, "unsubscribe": reply_unsubscribe, "watch": reply_watch, "target": reply_target, "alerts": reply_alerts,
                  "unwatch": reply_unwatch, "stop": reply_stop}
 
 
@@ -632,7 +688,11 @@ async def route(data: str, chat: int):
             return out[0], out[1] + [NAV]
         elif k == "buy" and rest:
             t, _, amt = rest.partition(":")
-            r = await reply_trade(f"{t} {amt}")
+            r = await reply_buy(f"{t} {amt}", chat)
+        elif k == "cfm" and rest:
+            r = await reply_confirm(rest, chat)
+            if r is None:
+                return None
         elif data == "menu:baskets":
             r = await reply_basket("")
         elif k == "retry":
