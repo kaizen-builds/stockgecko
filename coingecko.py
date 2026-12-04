@@ -98,7 +98,7 @@ def stale_note() -> str | None:
     if not _uni_served_stale or _uni_data is None or not _uni_fetched_at:
         return None
     mins = max(1, math.ceil((time.time() - _uni_fetched_at) / 60))
-    return f"Data may be up to {mins} min old."
+    return f"Data is {mins} min old."
 
 
 async def _request(path: str, params: dict, backoffs: tuple[int, ...] = RETRY_BACKOFF,

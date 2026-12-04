@@ -29,7 +29,9 @@ HELP_CORE = (
 HELP_MORE = (HELP_CORE + "\n/portfolio ADDRESS — tokenized-stock holdings (read-only)"
              "\n\nYou always sign in your own wallet. This desk never holds funds or signs for you.")
 EXPIRED = "That's expired, try again."
-NAV = [("« Menu", "menu:home")]
+NAV = [("🏠 Menu", "menu:home")]
+PH = "🦎 Checking CoinGecko…"
+ERR_WORDS = ("request failed", "rate-limiting", "went wrong")
 WATCH_DEFAULT_PCT = 5
 _UNITS = {"usd", "usdc", "dollar", "dollars", "buck", "bucks", "$"}
 CHECK = (("lookup", "Look up a stock"), ("watch", "Watch a stock"), ("connect", "Connect a wallet"))
@@ -218,7 +220,7 @@ async def reply_trade(arg: str = ""):
     j = t.get("jupiter")
     if j:
         if "error" in j:
-            lines.append(j["error"])
+            lines.append("Price check unavailable. The links below still work.")
         else:
             lines.append(f"Jupiter quote for {usd(t['amount_usd'])}: {usd(j['jupiter_price_usd'])} per token "
                          f"({pct(j['price_gap_pct'])} vs CoinGecko)")
@@ -305,7 +307,10 @@ async def run(name: str, arg: str, chat: int):
             except Exception:
                 logging.warning("pending save failed", exc_info=True)
             return _ok(f"Did you mean {s}?", [[("Yes", f"yes:{s}"), ("No", f"no:{s}")]])
-    return await HANDLERS[name](arg)
+    r = await HANDLERS[name](arg)
+    if not r[1] and any(w in r[0] for w in ERR_WORDS):
+        r = _ok(r[0], [("↻ Retry", f"retry:{name}:{arg}"[:60])])
+    return r
 
 
 async def tick(chat: int, key: str) -> None:
@@ -327,10 +332,10 @@ async def start_view(chat: int):
         logging.warning("user state unavailable", exc_info=True)
     ck = u.get("checklist") or {}
     text = "What do you want to do?\n\n" + "\n".join(("🟢 " if ck.get(k) else "⚪ ") + t for k, t in CHECK)
-    kb = [[("Research", "go:research"), ("Trade", "go:trade"), ("Track", "go:track")],
+    kb = [[("🔎 Research", "go:research"), ("💸 Trade", "go:trade"), ("🔔 Track", "go:track")],
           [("How's NVDA?", "stk:NVDA")], [("Top this week", "top:7d")], [("AI basket", "menu:baskets")],
-          [("Top", "menu:top"), ("Stock", "menu:stock"), ("Baskets", "menu:baskets")],
-          [("Portfolio", "menu:portfolio"), ("Alerts", "menu:alerts"), ("Connect", "menu:connect")]]
+          [("📈 Top", "menu:top"), ("🔎 Stock", "menu:stock")], [("🧺 Baskets", "menu:baskets"), ("👛 Portfolio", "menu:portfolio")],
+          [("🔔 Alerts", "menu:alerts"), ("🔗 Connect", "menu:connect")]]
     return text, kb
 
 
@@ -365,6 +370,11 @@ async def route(data: str, chat: int):
             r = await reply_trade(f"{t} {amt}")
         elif data == "menu:baskets":
             r = await reply_basket("")
+        elif k == "retry":
+            n, _, a = rest.partition(":")
+            if n not in HANDLERS:
+                return None
+            r = await run(n, a, chat)
         elif k == "no":
             return "No problem. Send the exact ticker, like /stock NVDA.", NAV
         elif k == "yes":
@@ -431,7 +441,7 @@ def build_dispatcher():
                  for l, u in (b if isinstance(b, list) else [b])] for b in buttons or []]
         return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
-    async def send(m: Message, text: str, buttons=None, reply=None, photo=None):
+    async def send(m: Message, text: str, buttons=None, reply=None, photo=None, ph=None):
         if not (text or "").strip():
             logging.warning("send() got empty text; using fallback")
             text, buttons, reply = ERR, None, None
@@ -447,11 +457,22 @@ def build_dispatcher():
         logging.info("outgoing reply len=%s buttons=%s reply_kb=%s photo=%s",
                      len(text), len(buttons or []), len(reply or []),
                      0 if not photo else len(photo))
-        try:
-            await m.answer(fmt(text), reply_markup=kb, link_preview_options=nopreview)
-        except Exception:
-            logging.exception("send failed (len=%s)", len(text or ""))
-            await m.answer(fmt(ERR), link_preview_options=nopreview)
+        done = False
+        if ph is not None:
+            try:
+                if photo or reply:  # can't edit into a photo or reply keyboard
+                    await ph.delete()
+                else:
+                    await ph.edit_text(fmt(text), reply_markup=kb, link_preview_options=nopreview)
+                    done = True
+            except Exception:
+                logging.warning("placeholder edit failed", exc_info=True)
+        if not done:
+            try:
+                await m.answer(fmt(text), reply_markup=kb, link_preview_options=nopreview)
+            except Exception:
+                logging.exception("send failed (len=%s)", len(text or ""))
+                await m.answer(fmt(ERR), link_preview_options=nopreview)
         if photo:
             try:
                 await m.answer_photo(
@@ -460,6 +481,13 @@ def build_dispatcher():
                 )
             except Exception:
                 logging.exception("send_photo failed")
+
+    async def slow(m: Message, coro):
+        """Run coro; if it takes >1s show 'Checking CoinGecko…' to edit into the answer later."""
+        task = asyncio.ensure_future(coro)
+        done, _ = await asyncio.wait({task}, timeout=1.0)
+        ph = None if done else await m.answer(fmt(PH))
+        return await task, ph
 
     @dp.message(Command("start"))
     async def _start(m: Message):
@@ -479,7 +507,11 @@ def build_dispatcher():
         msg = q.message
         chat = msg.chat.id if msg else q.from_user.id
         try:
-            out = await route(q.data or "", chat)
+            task = asyncio.ensure_future(route(q.data or "", chat))
+            done, _ = await asyncio.wait({task}, timeout=1.0)
+            if not done and hasattr(msg, "edit_text"):
+                await msg.edit_text(fmt(PH))
+            out = await task
             if out is None or not hasattr(msg, "edit_text"):
                 raise LookupError(q.data)
             await msg.edit_text(fmt(out[0]), reply_markup=kbd(out[1]), link_preview_options=nopreview)
@@ -497,8 +529,12 @@ def build_dispatcher():
                 await m.bot.send_chat_action(m.chat.id, "typing")
             except Exception:
                 logging.warning("typing action failed", exc_info=True)
-            text, buttons, reply, photo = await run(name, command.args or "", m.chat.id)
-            await send(m, text, buttons, reply, photo)
+            try:
+                (text, buttons, reply, photo), ph = await slow(m, run(name, command.args or "", m.chat.id))
+            except Exception:
+                logging.exception("handler %s failed", name)
+                text, buttons, reply, photo, ph = ERR, [("↻ Retry", f"retry:{name}:{command.args or ''}"[:60])], None, None, None
+            await send(m, text, buttons, reply, photo, ph)
             if name == "stock" and command.args:
                 await tick(m.chat.id, "lookup")
         return h
@@ -515,8 +551,8 @@ def build_dispatcher():
             await m.bot.send_chat_action(m.chat.id, "typing")
         except Exception:
             logging.warning("typing action failed", exc_info=True)
-        text, buttons, photo = await handle_plain_text(m.from_user.id, m.text)
-        await send(m, text, buttons, photo=photo)
+        (text, buttons, photo), ph = await slow(m, handle_plain_text(m.from_user.id, m.text))
+        await send(m, text, buttons, photo=photo, ph=ph)
 
     @dp.errors()
     async def _err(event: ErrorEvent):
