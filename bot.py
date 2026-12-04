@@ -435,21 +435,30 @@ async def reply_stop(arg: str, chat: int):
     return _ok("All alerts stopped. Start again anytime with /watch.")
 
 
+TZS = [("🇺🇸 Los Angeles", -480), ("🇺🇸 New York", -300), ("🇧🇷 São Paulo", -180), ("🇬🇧 London", 0),
+       ("🇳🇬 Lagos · Paris", 60), ("🇿🇦 Joburg · Cairo", 120), ("🇰🇪 Nairobi · Istanbul", 180),
+       ("🇦🇪 Dubai", 240), ("🇮🇳 India", 330), ("🇸🇬 Singapore · Manila", 480), ("🇯🇵 Tokyo", 540), ("🇦🇺 Sydney", 600)]
+TZ_PICK = [[(n, f"tz:{m}") for n, m in TZS[i:i + 2]] for i in range(0, len(TZS), 2)]
 HOURS = [[(f"{h}:00", f"sub:{h}") for h in row] for row in ((6, 7, 8), (9, 12, 18))]
+TZ_ASK = "☀️ Daily brief. Where are you? I'll send it at your local time."
 
 
 async def reply_subscribe(arg: str, chat: int):
     h = _num(arg.split()[0].split(":")[0]) if arg.split() else 8
     if h is None or h != int(h) or not 0 <= h <= 23:
-        return _ok("Usage: /subscribe [HOUR], e.g. /subscribe 8 for 08:00 UTC")
+        return _ok("Pick a time below.", HOURS)
     try:
-        await store.hset("sub:daily", str(chat), int(h))
+        tz = (await store.hgetall(f"user:{chat}")).get("tz")
+        if tz is None:
+            return _ok(TZ_ASK, TZ_PICK)
+        await store.hset("sub:daily", str(chat), {"m": (int(h) * 60 - int(tz)) % 1440})  # stored in UTC
         b = alerts.build_brief(await coingecko.universe(), await store.hgetall(f"watch:{chat}"))
     except Exception:
         logging.exception("subscribe failed")
         return _ok(NO_STORE)
-    head = f"✅ Daily brief at {int(h):02d}:00 UTC (Nigeria is UTC+1). Change the time:\nHere's today's:\n\n"
-    return _ok(head + b[0], b[1][:-1] + HOURS + b[1][-1:]) if b else _ok(head + "Not enough fresh data right now.", HOURS)
+    head = f"✅ Daily brief at {int(h):02d}:00 your time. Change it:\nHere's today's:\n\n"
+    kb = HOURS + [[("🌍 Change timezone", "go:tz")]]
+    return _ok(head + b[0], b[1][:-1] + kb + b[1][-1:]) if b else _ok(head + "Not enough fresh data right now.", kb)
 
 
 async def reply_unsubscribe(arg: str, chat: int):
@@ -563,7 +572,15 @@ async def route(data: str, chat: int):
             out = await picker("Pick a stock to watch.", "wat")
             return out[0], out[1] + [NAV]
         elif data == "go:sub":
-            return "☀️ Daily brief: top movers and your watchlist, once a day. Pick a time (UTC; Nigeria is UTC+1).", HOURS + NAV
+            tz = (await store.hgetall(f"user:{chat}")).get("tz")
+            if tz is None:
+                return TZ_ASK, TZ_PICK + NAV
+            return "☀️ Daily brief: top movers and your watchlist, once a day. Pick a time (your local time).", HOURS + [[("🌍 Change timezone", "go:tz")]] + NAV
+        elif data == "go:tz":
+            return TZ_ASK, TZ_PICK + NAV
+        elif k == "tz" and rest.lstrip("-").isdigit():
+            await store.hset(f"user:{chat}", "tz", int(rest))
+            return "Got it. What time do you want your daily brief? (your local time)", HOURS + NAV
         elif k == "sub" and rest.isdigit():
             r = await reply_subscribe(rest, chat)
         elif data == "unsub:daily":

@@ -133,10 +133,12 @@ def build_brief(uni: list, watch: dict) -> tuple[str, list] | None:
 async def _brief_job(bot, sb, uni: list) -> str:
     now = datetime.now(timezone.utc)
     day, sent, subs = now.strftime("%Y%m%d"), 0, await store.hgetall("sub:daily")
+    slot = now.hour * 60 + (30 if now.minute >= 30 else 0)
     for raw, hour in subs.items():
         chat = int(raw)
         try:
-            if int(hour) != now.hour or await store.get(f"brief:{chat}:{day}"):
+            m = hour["m"] if isinstance(hour, dict) else int(hour) * 60  # older entries stored a UTC hour
+            if m != slot or await store.get(f"brief:{chat}:{day}"):
                 continue
             b = build_brief(uni, await store.hgetall(f"watch:{chat}"))
             if b:
