@@ -49,6 +49,7 @@ async function approve(p, S) {
   <div class="row"><span>CoinGecko price</span><span>${usd(S.cg_price)}</span></div>
   <div class="row"><span>Network fee (max)</span><span>${fee(S.net_sol, S)}</span></div>${S.rent_sol ? `<div class="row"><span>New token account (refundable)</span><span>${fee(S.rent_sol, S)}</span></div>` : ""}
   <div class="row"><span>Wallet</span><span>${S.wallet.slice(0, 4)}…${S.wallet.slice(-4)}</span></div>${warn}`;
+  if (S.short) { $("sum").insertAdjacentHTML("beforeend", `<p class="warn">⚠️ ${S.short}</p>`); say("Fund your wallet first, then reopen this page."); return; }
   const list = found();
   if (list.length) list.forEach(([n, p]) => { const b = document.createElement("button"); b.textContent = `Approve with ${n}`; b.onclick = () => approve(p, S); $("w").append(b); });
   else {

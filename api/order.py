@@ -66,12 +66,35 @@ async def _fees(o: dict) -> dict:
     return {"sol_usd": await cg.sol_price(), "net_sol": 0.0001, "rent_sol": 0.00204 if new else 0, "rent_known": new is not None}
 
 
+async def _funds(o: dict) -> dict:
+    """Wallet balances from Solana, so we can say 'add USDC' before the wallet pops up. Empty if the lookup fails."""
+    import tools
+    try:
+        lamports = (await tools._rpc("getBalance", [o["wallet"]]))["value"]
+        accts = (await tools._rpc("getTokenAccountsByOwner", [o["wallet"], {"mint": tools.USDC_MINT}, {"encoding": "jsonParsed"}]))["value"]
+        usdc = sum(float(a["account"]["data"]["parsed"]["info"]["tokenAmount"]["uiAmount"] or 0) for a in accts)
+        return {"sol_bal": lamports / 1e9, "usdc_bal": usdc}
+    except Exception:
+        logging.warning("balance check failed", exc_info=True)
+        return {}
+
+
+def _short(o: dict, f: dict, rent_sol: float) -> str | None:
+    if f.get("usdc_bal") is not None and f["usdc_bal"] + 1e-9 < o["usd"]:
+        return f"Your wallet has ${f['usdc_bal']:,.2f} USDC. Add at least ${o['usd']:,.2f} USDC, then try again."
+    need = 0.0011 + rent_sol
+    if f.get("sol_bal") is not None and f["sol_bal"] < need:
+        return f"Your wallet has {f['sol_bal']:.4f} SOL. Add about {need:.4f} SOL for fees, then try again."
+    return None
+
+
 async def _get(oid: str) -> dict:
     import httpx
     o = await _order(oid)
     async with httpx.AsyncClient(timeout=15) as c:
         s = _summary(o, await _quote(c, o))
-    return {**s, **await _fees(o)}
+    fees, funds = await _fees(o), await _funds(o)
+    return {**s, **fees, "short": _short(o, funds, fees["rent_sol"])}
 
 
 async def _build(oid: str, pubkey: str) -> dict:
@@ -83,6 +106,9 @@ async def _build(oid: str, pubkey: str) -> dict:
         raise Refused(f"Use the wallet you linked ({o['wallet'][:4]}…{o['wallet'][-4:]}).")
     if (await store.get(f"policy:{o['chat']}") or {}).get("paused"):
         raise Refused("Trading is paused. Send /resume in the bot.")
+    fees, funds = await _fees(o), await _funds(o)
+    if (why := _short(o, funds, fees["rent_sol"])):
+        raise Refused(why)
     async with httpx.AsyncClient(timeout=20) as c:
         q = await _quote(c, o)
         if abs(_summary(o, q)["gap_pct"]) > GAP_BLOCK:
@@ -91,7 +117,17 @@ async def _build(oid: str, pubkey: str) -> dict:
                          json={"quoteResponse": q, "userPublicKey": o["wallet"], "dynamicComputeUnitLimit": True,
                                "prioritizationFeeLamports": {"priorityLevelWithMaxLamports": {"maxLamports": 100000, "priorityLevel": "medium"}}})  # cap 0.0001 SOL
         r.raise_for_status()
-        return {"tx": r.json()["swapTransaction"]}
+        tx = r.json()["swapTransaction"]
+    try:  # dry run, as Phantom recommends: a swap that would fail never reaches the wallet
+        sim = await tools._rpc("simulateTransaction", [tx, {"encoding": "base64", "sigVerify": False, "replaceRecentBlockhash": True}])
+        if (sim or {}).get("value", {}).get("err"):
+            logging.warning("simulation failed: %s", sim["value"]["err"])
+            raise Refused("This swap would fail right now, so I won't send it to your wallet. Try again in a minute.")
+    except Refused:
+        raise
+    except Exception:
+        logging.warning("simulation unavailable", exc_info=True)
+    return {"tx": tx}
 
 
 async def _done(oid: str, sig: str) -> dict:
