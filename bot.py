@@ -355,6 +355,11 @@ async def reply_confirm(rest: str, chat: int):
         return _ok(q["error"])
     if q.get("decimals") is None:
         return _ok("I can't price this token safely right now. Try again in a minute.")
+    g = (q.get("jupiter") or {}).get("price_gap_pct")
+    if g is None or abs(g) > 10:  # same limit as the sign page; no order is created
+        return _ok(f"🛑 I won't prepare this buy. Jupiter's price for {t} is "
+                   + ("unavailable right now." if g is None else f"{pct(g)} away from CoinGecko's.")
+                   + " Try a different stock or try again later.", [[("🏠 Menu", "menu:home")]])
     oid = secrets.token_urlsafe(8)
     await store.set(f"order:{oid}", {"chat": chat, "ticker": t, "mint": q["mint"], "decimals": q["decimals"], "price_usd": q["price_usd"],
                                  "usd": amt, "wallet": w["pubkey"]}, ttl=600)
