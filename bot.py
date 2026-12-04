@@ -39,6 +39,16 @@ HELP_MORE = (HELP_CORE + "\n/portfolio — your linked wallet (or paste any addr
              "\n/subscribe — daily brief · /connect — link wallet · /log — trades"
              "\n\nYou always sign in your own wallet. This desk never holds funds or signs for you."
              "\nData: CoinGecko API. Not affiliated with CoinGecko. Not financial advice.")
+EXPIRED = "That's expired, try again."
+NAV = [("🏠 Menu", "menu:home")]
+PH = "🦎 Checking CoinGecko…"
+ERR_WORDS = ("request failed", "rate-limiting", "went wrong")
+WATCH_DEFAULT_PCT = 5
+_UNITS = {"usd", "usdc", "dollar", "dollars", "buck", "bucks", "$"}
+CHECK = (("lookup", "Look up a stock"), ("watch", "Watch a stock"), ("connect", "Connect a wallet"))
+TEXTS = {
+    "menu:portfolio": "Send /portfolio ADDRESS, or paste a Solana wallet address. Read-only.",
+}
 
 BOT_SHORT_DESCRIPTION = (
     "Your tokenized stock desk, inside Telegram. Ask, research, and sign a trade in your own wallet."
