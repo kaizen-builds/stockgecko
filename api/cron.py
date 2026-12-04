@@ -1,4 +1,4 @@
-"""Cron endpoint: GET /api/cron?job=watch|target with Authorization: Bearer CRON_SECRET. No LLM."""
+"""Cron endpoint: GET /api/cron?job=watch|target|brief with Authorization: Bearer CRON_SECRET. No LLM."""
 from __future__ import annotations
 
 import asyncio
@@ -45,8 +45,8 @@ class handler(BaseHTTPRequestHandler):
         if not _auth(self.headers):
             return self._reply(401, "unauthorized")
         job = parse_qs(urlparse(self.path).query).get("job", [""])[0]
-        if job not in ("watch", "target"):
-            return self._reply(400, "job must be watch or target")
+        if job not in ("watch", "target", "brief"):
+            return self._reply(400, "job must be watch, target or brief")
         try:
             self._reply(200, asyncio.run(_run(job)))
         except Exception:

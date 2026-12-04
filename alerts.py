@@ -1,6 +1,7 @@
 """Alert storage, templates and cron jobs. No LLM anywhere in this file."""
 import logging
 import time
+from datetime import datetime, timezone
 
 import coingecko as cg
 import store
@@ -111,6 +112,45 @@ async def _target_chat(bot, sb, chat: int, by: dict, avg: float) -> int:
     return n
 
 
+def build_brief(uni: list, watch: dict) -> tuple[str, list] | None:
+    rows = [s for s in uni if s.get("change_24h_pct") is not None and (s.get("volume_24h_usd") or 0) >= tools.VOL_FLOOR
+            and (s.get("market_cap_usd") or 0) >= tools.MCAP_FLOOR]
+    if len(rows) < 2:
+        return None
+    rows.sort(key=lambda s: s["change_24h_pct"], reverse=True)
+    up, down, by = rows[:3], rows[::-1][:3], {s["ticker"]: s for s in rows}
+    ln = lambda e, s: f"{e} {s['ticker']} {s['change_24h_pct']:+.1f}% · {money(s['price_usd'])}"
+    lines = ["☀️ ‹b›Morning brief‹/b›", f"Sector avg {avg24(uni):+.1f}% (liquid stocks)", ""]
+    lines += [ln("🟢", s) for s in up] + [ln("🔴", s) for s in down]
+    mine = [f"{t} {by[t]['change_24h_pct']:+.1f}%" for t in watch if t in by]
+    if mine:
+        lines += ["", "Your watchlist: " + ", ".join(mine)]
+    kb = [[(f"📊 {up[0]['ticker']}", f"stk:{up[0]['ticker']}:n"), (f"📊 {down[0]['ticker']}", f"stk:{down[0]['ticker']}:n")],
+          [("🔕 Unsubscribe", "unsub:daily")]]
+    return format_alert("brief", {}, {"text": "\n".join(lines), "buttons": kb})
+
+
+async def _brief_job(bot, sb, uni: list) -> str:
+    now = datetime.now(timezone.utc)
+    day, sent, subs = now.strftime("%Y%m%d"), 0, await store.hgetall("sub:daily")
+    for raw, hour in subs.items():
+        chat = int(raw)
+        try:
+            if int(hour) != now.hour or await store.get(f"brief:{chat}:{day}"):
+                continue
+            b = build_brief(uni, await store.hgetall(f"watch:{chat}"))
+            if b:
+                await bot.send_message(chat, sb.fmt(b[0]), reply_markup=sb.kbd(b[1]))
+                await store.set(f"brief:{chat}:{day}", 1, ttl=20 * 3600)  # one per day, so a retry run is safe
+                sent += 1
+        except Exception as e:
+            if type(e).__name__ == "TelegramForbiddenError":
+                await store.hdel("sub:daily", raw)
+            else:
+                logging.exception("brief failed for chat %s", chat)
+    return f"brief: subs={len(subs)} sent={sent}"
+
+
 async def run_job(job: str, bot) -> str:
     import bot as sb  # lazy: bot.py imports this module
     uni = await cg.universe()
@@ -118,6 +158,8 @@ async def run_job(job: str, bot) -> str:
     if age is None or age > 600:
         logging.warning("skipped: data stale")
         return f"{job}: skipped: data stale"
+    if job == "brief":
+        return await _brief_job(bot, sb, uni)
     by, avg = {s["ticker"]: s for s in uni}, avg24(uni)
     chats = await store.smembers(f"idx:{job}")
     step = _watch_chat if job == "watch" else _target_chat

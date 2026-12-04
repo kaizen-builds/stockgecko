@@ -33,6 +33,7 @@ HELP_MORE = (HELP_CORE + "\n/portfolio ADDRESS — tokenized-stock holdings (rea
              "\n/watch TICKER [PCT] — alert on a 24h move"
              "\n/target TICKER LEVEL above|below — one-shot price alert"
              "\n/alerts — list or remove · /stop — stop all"
+             "\n/subscribe [HOUR UTC] — daily brief · /unsubscribe"
              "\n\nYou always sign in your own wallet. This desk never holds funds or signs for you.")
 EXPIRED = "That's expired, try again."
 NAV = [("🏠 Menu", "menu:home")]
@@ -76,6 +77,7 @@ BOT_COMMANDS = [
     ("target", "Alert me at a price level"),
     ("alerts", "See and remove my alerts"),
     ("stop", "Stop all alerts"),
+    ("subscribe", "Daily morning brief"),
 ]
 
 
@@ -433,7 +435,29 @@ async def reply_stop(arg: str, chat: int):
     return _ok("All alerts stopped. Start again anytime with /watch.")
 
 
-CHAT_HANDLERS = {"watch": reply_watch, "target": reply_target, "alerts": reply_alerts,
+async def reply_subscribe(arg: str, chat: int):
+    h = _num(arg.split()[0].split(":")[0]) if arg.split() else 8
+    if h is None or h != int(h) or not 0 <= h <= 23:
+        return _ok("Usage: /subscribe [HOUR], e.g. /subscribe 8 for 08:00 UTC")
+    try:
+        await store.hset("sub:daily", str(chat), int(h))
+        b = alerts.build_brief(await coingecko.universe(), await store.hgetall(f"watch:{chat}"))
+    except Exception:
+        logging.exception("subscribe failed")
+        return _ok(NO_STORE)
+    head = f"✅ Daily brief at {int(h):02d}:00 UTC. Change it: /subscribe 7\nHere's today's:\n\n"
+    return _ok(head + b[0], b[1]) if b else _ok(head + "Not enough fresh data right now.")
+
+
+async def reply_unsubscribe(arg: str, chat: int):
+    try:
+        await store.hdel("sub:daily", str(chat))
+    except Exception:
+        return _ok(NO_STORE)
+    return _ok("Daily brief off. Turn it on again with /subscribe.")
+
+
+CHAT_HANDLERS = {"subscribe": reply_subscribe, "unsubscribe": reply_unsubscribe, "watch": reply_watch, "target": reply_target, "alerts": reply_alerts,
                  "unwatch": reply_unwatch, "stop": reply_stop}
 
 
@@ -535,6 +559,8 @@ async def route(data: str, chat: int):
         elif data == "go:watch":
             out = await picker("Pick a stock to watch.", "wat")
             return out[0], out[1] + [NAV]
+        elif data == "unsub:daily":
+            return (await reply_unsubscribe("", chat))[0], NAV
         elif k == "mute" and rest:
             await store.set(f"cd:{chat}:{rest}", 1, ttl=6 * 3600)
             return f"🔕 {rest} muted for 6h.", NAV

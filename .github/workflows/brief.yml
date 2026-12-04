@@ -1,0 +1,13 @@
+name: brief
+on:
+  schedule:
+    - cron: "0,30 * * * *"  # twice an hour; the bot sends once per day per person
+  workflow_dispatch:
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send due daily briefs
+        run: |
+          curl -fsS --max-time 55 -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            "https://stockgecko.vercel.app/api/cron?job=brief"
