@@ -7,12 +7,12 @@ body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b141
 main{width:min(92vw,380px);padding:24px;border:1px solid #1f3a2b;border-radius:16px;background:#0f1d16}
 h1{font-size:20px;margin:0 0 8px}p{margin:0 0 16px;color:#a9c4b3}
 button,a.b{display:block;width:100%;box-sizing:border-box;margin:8px 0;padding:14px;border:0;border-radius:12px;background:#7ed957;color:#0b1410;font:600 16px system-ui;text-align:center;text-decoration:none}
-a.b{background:#1a2f23;color:#e8f3ec}#s{margin-top:12px;font-size:14px;min-height:20px}
+a.b{background:#1a2f23;color:#e8f3ec}#s{margin:0 0 8px;font-size:14px;min-height:20px}
 </style></head><body><main>
 <img src="/logo.png" alt="StockGecko" width="72" height="72" style="display:block;margin:0 auto 12px;border-radius:50%">
 <h1 style="text-align:center">Link your wallet</h1>
 <p style="text-align:center">You sign a free message to prove it's yours. No funds move, and StockGecko never sees your keys.</p>
-<div id="w"></div><div id="s"></div>
+<div id="s"></div><div id="w"></div>
 </main><script>
 const t = new URLSearchParams(location.search).get("t") || "";
 const $ = (id) => document.getElementById(id), say = (m) => { $("s").textContent = m; };
@@ -21,7 +21,9 @@ const found = () => [["Phantom", window.phantom && window.phantom.solana && wind
   ["Backpack", window.backpack && window.backpack.isBackpack ? window.backpack : null]].filter((x) => x[1]);
 const here = encodeURIComponent(location.href), ref = encodeURIComponent(location.origin);
 const links = [["Open in Phantom", `https://phantom.app/ul/browse/${here}?ref=${ref}`],
-  ["Open in Solflare", `https://solflare.com/ul/v1/browse/${here}?ref=${ref}`]];
+  ["Open in Solflare", `https://solflare.com/ul/v1/browse/${here}?ref=${ref}`],
+  ["Open in Backpack", `https://backpack.app/ul/v1/browse/${here}?ref=${ref}`],
+  ["Open in Trust Wallet", `https://link.trustwallet.com/open_url?coin_id=501&url=${here}`]];
 async function link(name, p, msg) {
   try {
     say("Approve in your wallet…");
@@ -39,6 +41,12 @@ async function link(name, p, msg) {
   if (!r.ok) return say("This link expired. Tap Connect in the bot again.");
   const msg = (await r.json()).msg, list = found();
   if (list.length) list.forEach(([n, p]) => { const b = document.createElement("button"); b.textContent = "Connect " + n; b.onclick = () => link(n, p, msg); $("w").append(b); });
-  else { say("Open this page inside your wallet app:"); links.forEach(([n, h]) => { const a = document.createElement("a"); a.className = "b"; a.textContent = n; a.href = h; $("w").append(a); }); }
+  else {
+    say("Open this page inside your wallet app:");
+    links.forEach(([n, h]) => { const a = document.createElement("a"); a.className = "b"; a.textContent = n; a.href = h; $("w").append(a); });
+    const c = document.createElement("button"); c.textContent = "Other wallet: copy link";
+    c.onclick = async () => { try { await navigator.clipboard.writeText(location.href); say("Copied. Open your wallet's browser and paste it there."); } catch (e) { say("Copy failed. Long-press the address bar to copy."); } };
+    $("w").append(c);
+  }
 })();
 </script></body></html>
