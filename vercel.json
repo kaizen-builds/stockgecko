@@ -9,6 +9,10 @@
     "api/cron.py": {
       "maxDuration": 60,
       "includeFiles": "assets/**"
+    },
+    "api/connect.py": {
+      "maxDuration": 30,
+      "includeFiles": "assets/**"
     }
   }
 }

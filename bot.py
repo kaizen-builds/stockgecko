@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import logging
 import re
 import os
+import secrets
 
 import alerts
 import card
@@ -44,7 +45,6 @@ _UNITS = {"usd", "usdc", "dollar", "dollars", "buck", "bucks", "$"}
 CHECK = (("lookup", "Look up a stock"), ("watch", "Watch a stock"), ("connect", "Connect a wallet"))
 TEXTS = {
     "menu:portfolio": "Send /portfolio ADDRESS, or paste a Solana wallet address. Read-only.",
-    "menu:connect": "Wallet connect is coming soon. For now /trade TICKER gives a swap link you sign yourself.",
 }
 
 BOT_SHORT_DESCRIPTION = (
@@ -78,6 +78,7 @@ BOT_COMMANDS = [
     ("alerts", "See and remove my alerts"),
     ("stop", "Stop all alerts"),
     ("subscribe", "Daily morning brief"),
+    ("connect", "Link your wallet"),
 ]
 
 
@@ -469,7 +470,26 @@ async def reply_unsubscribe(arg: str, chat: int):
     return _ok("Daily brief off. Turn it on again with /subscribe.")
 
 
-CHAT_HANDLERS = {"subscribe": reply_subscribe, "unsubscribe": reply_unsubscribe, "watch": reply_watch, "target": reply_target, "alerts": reply_alerts,
+APP_URL = os.getenv("APP_URL", "https://stockgecko.vercel.app").rstrip("/")
+
+
+async def reply_connect(arg: str, chat: int):
+    try:
+        w = await store.get(f"wallet:{chat}")
+        if w:
+            a = w["pubkey"]
+            return _ok(f"👛 Wallet linked: {a[:4]}…{a[-4:]}\nRead-only. You approve every trade in your wallet.",
+                       [[("👛 My portfolio", "pf:me")], [("🔄 Change wallet", "disc:wallet")]])
+        tok = secrets.token_urlsafe(16)
+        await store.set(f"conn:{tok}", {"chat": chat, "msg": f"StockGecko wallet link. Code {tok[:8]}. Signing is free and moves no funds."}, ttl=600)
+    except Exception:
+        logging.exception("connect failed")
+        return _ok("Wallet link isn't available right now. Try again in a moment.")
+    return _ok("🔗 Link your wallet once. It opens a page where you sign a free message. No funds move, and I never see your keys.\nThe link works for 10 minutes.",
+               [[("🔗 Open wallet page", f"{APP_URL}/connect.html?t={tok}")]])
+
+
+CHAT_HANDLERS = {"connect": reply_connect, "subscribe": reply_subscribe, "unsubscribe": reply_unsubscribe, "watch": reply_watch, "target": reply_target, "alerts": reply_alerts,
                  "unwatch": reply_unwatch, "stop": reply_stop}
 
 
@@ -576,6 +596,14 @@ async def route(data: str, chat: int):
             if tz is None:
                 return TZ_ASK, TZ_PICK + NAV
             return "☀️ Daily brief: top movers and your watchlist, once a day. Pick a time (your local time).", HOURS + [[("🌍 Change timezone", "go:tz")]] + NAV
+        elif data in ("menu:connect", "go:connect"):
+            r = await reply_connect("", chat)
+        elif data == "disc:wallet":
+            await store.delete(f"wallet:{chat}")
+            r = await reply_connect("", chat)
+        elif data == "pf:me":
+            w = await store.get(f"wallet:{chat}")
+            r = await reply_portfolio(w["pubkey"]) if w else await reply_connect("", chat)
         elif data == "go:tz":
             return TZ_ASK, TZ_PICK + NAV
         elif k == "tz" and rest.lstrip("-").isdigit():
