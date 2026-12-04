@@ -813,7 +813,9 @@ async def fast_route(text: str):
          or re.match(r"^\$?([a-z]{1,6})$", t))
     if m:
         sym = m.group(1).upper()
-        return ("stock", sym) if any(s["ticker"] == sym for s in await coingecko.universe()) else None
+        hits = [s for s in await coingecko.universe() if s["ticker"] == sym or s["ticker"].startswith(sym) and len(sym) >= 3]
+        hits.sort(key=lambda s: (s["ticker"] != sym, -(s["market_cap_usd"] or 0)))  # exact ticker first
+        return ("stock", hits[0]["ticker"]) if hits else None
     m = re.match(r"^(?:watch|follow)\s+\$?([a-z]{1,6})(?:\s+-?(\d+(?:\.\d+)?)%?)?$", t)
     if m and await coingecko.find(m.group(1)):
         return "watch", f"{m.group(1).upper()} {m.group(2) or ''}".strip()
