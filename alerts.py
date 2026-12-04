@@ -131,8 +131,10 @@ def build_brief(uni: list, watch: dict) -> tuple[str, list] | None:
         return None
     rows.sort(key=lambda s: s["change_24h_pct"], reverse=True)
     up, down, by = rows[:3], rows[::-1][:3], {s["ticker"]: s for s in rows}
-    ln = lambda e, s: f"{e} {s['ticker']} {s['change_24h_pct']:+.1f}% · {money(s['price_usd'])}"
-    lines = ["☀️ ‹b›Morning brief‹/b›", f"Sector avg {avg24(uni):+.1f}% (liquid stocks)", ""]
+    avg = avg24(uni)
+    tag = lambda s: "its own move" if abs(s["change_24h_pct"] - avg) >= tools.SPECIFIC_PP else "moving with the sector"
+    ln = lambda e, s: f"{e} {s['ticker']} {s['change_24h_pct']:+.1f}% · {money(s['price_usd'])} · {tag(s)}"
+    lines = ["☀️ ‹b›Morning brief‹/b›", f"Sector avg {avg:+.1f}% (liquid stocks)", ""]
     lines += [ln("🟢", s) for s in up] + [ln("🔴", s) for s in down]
     mine = [f"{t} {by[t]['change_24h_pct']:+.1f}%" for t in watch if t in by]
     if mine:
