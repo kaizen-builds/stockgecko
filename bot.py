@@ -419,7 +419,7 @@ async def reply_portfolio(arg: str = ""):
     return _ok("\n".join(lines) + _foot(), photo=photo)
 
 
-BOT_USERNAME = os.getenv("BOT_USERNAME", "").lstrip("@")
+BOT_USERNAME = os.getenv("BOT_USERNAME", "Stockgecko_bot").lstrip("@")
 
 
 async def reply_portfolio_chat(arg: str, chat: int):
