@@ -40,6 +40,7 @@ _uni_fetched_at = 0.0
 _uni_served_stale = False
 _uni_retry_after = 0.0
 _uni_lock: asyncio.Lock | None = None
+_loop = None
 
 _mints: dict = {}
 
@@ -60,8 +61,18 @@ def _categories() -> list[str]:
     return [c.strip() for c in raw.split(",") if c.strip()]
 
 
+def _fresh_loop() -> None:
+    """The webhook runs a new event loop per update: drop loop-bound objects when it changes."""
+    global _client, _uni_lock, _loop
+    cur = asyncio.get_running_loop()
+    if cur is not _loop:
+        _loop, _client, _uni_lock = cur, None, None
+        _inflight.clear()
+
+
 def _lock() -> asyncio.Lock:
     global _uni_lock
+    _fresh_loop()
     if _uni_lock is None:
         _uni_lock = asyncio.Lock()
     return _uni_lock
@@ -105,6 +116,7 @@ async def _request(path: str, params: dict, backoffs: tuple[int, ...] = RETRY_BA
                    timeout: float = 20):
     """GET with a cooldown and longer 429 backoff. Raises on failure."""
     global _client, _cooldown_until
+    _fresh_loop()
     now = time.time()
     if now < _cooldown_until:
         await asyncio.sleep(_cooldown_until - now)
