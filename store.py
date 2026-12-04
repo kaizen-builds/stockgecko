@@ -1,0 +1,53 @@
+"""Async Upstash REST helpers. All bot state lives here (never process memory)."""
+import json
+import os
+
+import httpx
+
+
+async def _cmd(*args):
+    url, tok = os.getenv("UPSTASH_REDIS_REST_URL", "").rstrip("/"), os.getenv("UPSTASH_REDIS_REST_TOKEN", "")
+    if not url or not tok:
+        raise RuntimeError("UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN not set")
+    async with httpx.AsyncClient(timeout=5) as c:  # per call: webhook runs a new loop per update
+        r = await c.post(url, headers={"Authorization": f"Bearer {tok}"}, json=list(args))
+        r.raise_for_status()
+        return r.json().get("result")
+
+
+def _j(v):
+    return None if v is None else json.loads(v)
+
+
+async def get(k):
+    return _j(await _cmd("GET", k))
+
+
+async def set(k, v, ttl=None):
+    await _cmd("SET", k, json.dumps(v), *(("EX", ttl) if ttl else ()))
+
+
+async def hset(k, f, v):
+    await _cmd("HSET", k, f, json.dumps(v))
+
+
+async def hgetall(k) -> dict:
+    flat = await _cmd("HGETALL", k) or []
+    return {flat[i]: _j(flat[i + 1]) for i in range(0, len(flat), 2)}
+
+
+async def sadd(k, *m):
+    await _cmd("SADD", k, *m)
+
+
+async def srem(k, *m):
+    await _cmd("SREM", k, *m)
+
+
+async def smembers(k) -> list:
+    return await _cmd("SMEMBERS", k) or []
+
+
+async def lpush(k, v, keep=10):
+    await _cmd("LPUSH", k, json.dumps(v))
+    await _cmd("LTRIM", k, 0, keep - 1)
