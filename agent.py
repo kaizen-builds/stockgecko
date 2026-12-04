@@ -51,6 +51,7 @@ FAIL = "The assistant is unavailable right now. Try a command like /top or /stoc
 
 SERV_BASE = os.getenv("SERV_BASE_URL", "https://inference-api.openserv.ai/v1").rstrip("/")
 SERV_MODEL = os.getenv("SERV_MODEL", "").strip()
+DEFAULT_MODEL = "gpt-5.4-mini"
 MAX_BUTTONS = 8
 
 
@@ -125,15 +126,26 @@ async def _ask_serv(key: str, hist: list, text: str, buttons: list, photos: list
     native, auth = True, {"Authorization": f"Bearer {key}"}
     async with httpx.AsyncClient(timeout=60) as c:
         if not SERV_MODEL:
-            r = await c.get(f"{SERV_BASE}/models", headers=auth)
-            r.raise_for_status()
-            first = ((r.json().get("items") or [{}])[0])
-            SERV_MODEL = first.get("id") or first.get("name") or ""
-        for step in range(4):
-            body = {"model": SERV_MODEL, "messages": msgs, "max_tokens": 300}
+            try:
+                r = await c.get(f"{SERV_BASE}/models", headers=auth)
+                r.raise_for_status()
+                first = ((r.json().get("items") or [{}])[0])
+                SERV_MODEL = first.get("id") or first.get("name") or DEFAULT_MODEL
+            except Exception as e:
+                logging.warning("serv models lookup failed (%s); using %s", e, DEFAULT_MODEL)
+                SERV_MODEL = DEFAULT_MODEL
+    tok_key = "max_tokens"
+    async with httpx.AsyncClient(timeout=60) as c:
+        for step in range(6):  # 4 tool rounds + 2 param retries
+            body = {"model": SERV_MODEL, "messages": msgs, tok_key: 300}
             if native:
                 body["tools"] = tools
             r = await c.post(f"{SERV_BASE}/chat/completions", headers=auth, json=body)
+            if r.is_error:
+                logging.warning("serv %s: %s", r.status_code, r.text[:300])
+            if r.status_code == 400 and tok_key == "max_tokens" and "max_tokens" in r.text:
+                tok_key = "max_completion_tokens"
+                continue
             if r.status_code == 400 and native:  # tools unsupported: JSON {"tool","args"} fallback
                 native = False
                 msgs[0]["content"] += ('\nTo use a tool reply with ONLY JSON {"tool": name, "args": {...}}. Tools: '
