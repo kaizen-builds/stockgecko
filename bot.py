@@ -803,7 +803,7 @@ _PERIOD_WORDS = (("month", "30d"), ("30d", "30d"), ("week", "7d"), ("7d", "7d"))
 
 async def fast_route(text: str):
     """Obvious data questions skip the LLM entirely: (command, arg) or None."""
-    t = text.strip().lower().rstrip("?!. ")
+    t = text.strip().lower().replace("\u2019", "'").replace("\u2018", "'").rstrip("?!. ")  # phones type curly apostrophes
     if not t or len(t.split()) > 6:
         return None
     if t.split()[0] == "top" and len(t.split()) <= 4:
