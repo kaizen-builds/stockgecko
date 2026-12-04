@@ -87,6 +87,14 @@ async def _jupiter_gap(mint: str, decimals: int | None, amount_usd: float, cg_pr
         return {"error": f"Jupiter quote unavailable ({type(e).__name__})"}
 
 
+async def _chain_decimals(mint: str) -> int | None:
+    """Token decimals straight from Solana when CoinGecko doesn't list them."""
+    try:
+        return int((await _rpc("getTokenSupply", [mint]))["value"]["decimals"])
+    except Exception:
+        return None
+
+
 async def trade_link(symbol: str, amount_usd: float | None = None) -> dict:
     s = await cg.find(symbol)
     if not s:
@@ -95,6 +103,8 @@ async def trade_link(symbol: str, amount_usd: float | None = None) -> dict:
     if not tok:
         return _out({"error": "no Solana token"})
     mint, dec = tok
+    if dec is None:
+        dec = await _chain_decimals(mint)
     links = _links(mint)
     res = {
         "ticker": s["ticker"], "name": s["name"], "price_usd": s["price_usd"],
