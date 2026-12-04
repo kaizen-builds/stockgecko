@@ -126,6 +126,7 @@ async def _target_chat(bot, sb, chat: int, by: dict, avg: float) -> int:
 def build_brief(uni: list, watch: dict) -> tuple[str, list] | None:
     rows = [s for s in uni if s.get("change_24h_pct") is not None and (s.get("volume_24h_usd") or 0) >= tools.VOL_FLOOR
             and (s.get("market_cap_usd") or 0) >= tools.MCAP_FLOOR]
+    rows = tools.dedupe(rows)
     if len(rows) < 6:  # need distinct top 3 and bottom 3
         return None
     rows.sort(key=lambda s: s["change_24h_pct"], reverse=True)

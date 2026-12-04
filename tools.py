@@ -30,6 +30,12 @@ def _links(mint: str) -> dict:
     return {"jupiter_url": jup, "phantom_url": phantom}
 
 
+def dedupe(rows: list) -> list:
+    """Drop wrapped duplicates like WNVDA when NVDA is also listed."""
+    names = {s["ticker"] for s in rows}
+    return [s for s in rows if not (s["ticker"].startswith("W") and s["ticker"][1:] in names)]
+
+
 async def top_stocks(period: str = "24h", limit: int = 5, direction: str = "gainers") -> dict:
     key = PERIOD_KEY.get(period)
     if key is None:
@@ -40,6 +46,7 @@ async def top_stocks(period: str = "24h", limit: int = 5, direction: str = "gain
             and (s.get("market_cap_usd") or 0) >= MCAP_FLOOR]  # thin tokens give meaningless prices
     if not rows:
         return _out({"error": "no stocks met the liquidity floor right now"})
+    rows = dedupe(rows)
     rows.sort(key=lambda s: s[key], reverse=(direction != "losers"))
     return _out({"period": period, "direction": direction, "stocks": rows[:limit]})
 

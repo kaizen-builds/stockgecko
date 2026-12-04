@@ -32,22 +32,13 @@ HELP_CORE = (
     "/basket T1 T2 [usd] — a mix, with swap links\n"
     "/buy TICKER [usd] — buy with one confirm"
 )
-HELP_MORE = (HELP_CORE + "\n/portfolio ADDRESS — tokenized-stock holdings (read-only)"
+HELP_MORE = (HELP_CORE + "\n/portfolio — your linked wallet (or paste any address)"
              "\n/watch TICKER [PCT] — alert on a 24h move"
              "\n/target TICKER LEVEL above|below — one-shot price alert"
              "\n/alerts — list or remove · /stop — stop all"
-             "\n/subscribe [HOUR UTC] — daily brief · /unsubscribe"
-             "\n\nYou always sign in your own wallet. This desk never holds funds or signs for you.")
-EXPIRED = "That's expired, try again."
-NAV = [("🏠 Menu", "menu:home")]
-PH = "🦎 Checking CoinGecko…"
-ERR_WORDS = ("request failed", "rate-limiting", "went wrong")
-WATCH_DEFAULT_PCT = 5
-_UNITS = {"usd", "usdc", "dollar", "dollars", "buck", "bucks", "$"}
-CHECK = (("lookup", "Look up a stock"), ("watch", "Watch a stock"), ("connect", "Connect a wallet"))
-TEXTS = {
-    "menu:portfolio": "Send /portfolio ADDRESS, or paste a Solana wallet address. Read-only.",
-}
+             "\n/subscribe — daily brief · /connect — link wallet · /log — trades"
+             "\n\nYou always sign in your own wallet. This desk never holds funds or signs for you."
+             "\nData: CoinGecko API. Not affiliated with CoinGecko. Not financial advice.")
 
 BOT_SHORT_DESCRIPTION = (
     "Your tokenized stock desk, inside Telegram. Ask, research, and sign a trade in your own wallet."
@@ -67,21 +58,21 @@ BOT_DESCRIPTION = (
 )
 
 BOT_COMMANDS = [
-    ("start", "Open your tokenized stock desk"),
-    ("help", "How this desk works"),
-    ("top", "Top tokenized stock movers"),
-    ("stock", "Research one stock"),
-    ("why", "Stock-specific or sector-wide?"),
-    ("basket", "Build a mix with swap links"),
-    ("buy", "Buy a stock in a few taps"),
-    ("portfolio", "Read tokenized stocks in a wallet"),
-    ("watch", "Alert me when a stock moves"),
-    ("target", "Alert me at a price level"),
-    ("alerts", "See and remove my alerts"),
-    ("stop", "Stop all alerts"),
+    ("start", "Open the menu"),
+    ("top", "Top movers"),
+    ("stock", "Research a stock"),
+    ("buy", "Buy in a few taps"),
+    ("portfolio", "Your tokenized stocks"),
+    ("watch", "Alert me on a big move"),
+    ("target", "Alert me at a price"),
+    ("alerts", "My alerts"),
     ("subscribe", "Daily morning brief"),
     ("connect", "Link your wallet"),
     ("log", "My recent trades"),
+    ("why", "Stock-specific or sector-wide?"),
+    ("basket", "Build a mix of stocks"),
+    ("stop", "Stop all alerts"),
+    ("help", "How this works"),
 ]
 
 
@@ -428,14 +419,34 @@ async def reply_portfolio(arg: str = ""):
     return _ok("\n".join(lines) + _foot(), photo=photo)
 
 
-HANDLERS = {"top": reply_top, "stock": reply_stock, "why": reply_why,
-            "basket": reply_basket, "portfolio": reply_portfolio}
+BOT_USERNAME = os.getenv("BOT_USERNAME", "").lstrip("@")
+
+
+async def reply_portfolio_chat(arg: str, chat: int):
+    if not arg.strip():
+        try:
+            w = await store.get(f"wallet:{chat}")
+        except Exception:
+            w = None
+        if not w:
+            return _ok("Link your wallet to see your tokenized stocks, or paste any Solana address.", [[("🔗 Link wallet", "go:connect")]])
+        arg = w["pubkey"]
+    msg, kb, rep, photo = await reply_portfolio(arg)
+    if photo and BOT_USERNAME:
+        from urllib.parse import quote
+        kb = [*kb, [("📤 Share", "https://t.me/share/url?url=" + quote(f"https://t.me/{BOT_USERNAME}") + "&text=" + quote("My tokenized stock portfolio on StockGecko 🦎"))]]
+    return msg, kb, rep, photo
+
+
+HANDLERS = {"top": reply_top, "stock": reply_stock, "why": reply_why, "basket": reply_basket}
 
 NO_STORE = "Alerts aren't available right now. Try again in a moment."
 
 
 async def reply_watch(arg: str, chat: int):
     toks = arg.split()
+    if any(x in ("above", "below", ">", "<") for x in toks):  # "watch TSLA above 250" means a price target
+        return await reply_target(arg, chat)
     if not toks:
         title, kb = await picker("Pick a stock to watch.", "wat")
         return _ok(title + "\nOr: /watch TICKER [PCT]", kb)
@@ -570,7 +581,7 @@ async def reply_connect(arg: str, chat: int):
                [[("🔗 Open wallet page", f"{APP_URL}/connect.html?t={tok}")]])
 
 
-CHAT_HANDLERS = {"log": reply_log, "buy": reply_buy, "trade": reply_buy, "connect": reply_connect, "subscribe": reply_subscribe, "unsubscribe": reply_unsubscribe, "watch": reply_watch, "target": reply_target, "alerts": reply_alerts,
+CHAT_HANDLERS = {"portfolio": reply_portfolio_chat, "log": reply_log, "buy": reply_buy, "trade": reply_buy, "connect": reply_connect, "subscribe": reply_subscribe, "unsubscribe": reply_unsubscribe, "watch": reply_watch, "target": reply_target, "alerts": reply_alerts,
                  "unwatch": reply_unwatch, "stop": reply_stop}
 
 
@@ -629,10 +640,11 @@ async def start_view(chat: int):
         logging.warning("user state unavailable", exc_info=True)
     ck = u.get("checklist") or {}
     text = "What do you want to do?\n\n" + "\n".join(("🟢 " if ck.get(k) else "⚪ ") + t for k, t in CHECK)
-    kb = [[("🔎 Research", "go:research"), ("💸 Trade", "go:trade"), ("🔔 Track", "go:track")],
-          [("💬 How's NVDA?", "stk:NVDA")], [("🔥 Top this week", "top:7d")], [("🧺 AI basket", "menu:baskets")],
-          [("📈 Top", "menu:top"), ("🔎 Stock", "menu:stock")], [("🧺 Baskets", "menu:baskets"), ("👛 Portfolio", "menu:portfolio")],
-          [("🔔 Alerts", "menu:alerts"), ("🔗 Connect", "menu:connect")]]
+    kb = [[("🔎 Research a stock", "go:research"), ("📈 Top movers", "menu:top")],
+          [("💸 Buy", "go:trade"), ("👛 Portfolio", "menu:portfolio")],
+          [("🔔 Alerts", "menu:alerts"), ("☀️ Daily brief", "go:sub")],
+          [("🧺 Baskets", "menu:baskets"), ("🔗 Wallet", "menu:connect")],
+          [("💬 How's NVDA?", "stk:NVDA"), ("🔥 Top this week", "top:7d")]]
     return text, kb
 
 
@@ -650,7 +662,7 @@ async def route(data: str, chat: int):
         return await start_view(chat)
     if data == "help:more":
         return HELP_MORE, []
-    if data in TEXTS:
+    if data in TEXTS and data != "menu:portfolio":
         return TEXTS[data], NAV
     if data in ("menu:stock", "go:research"):
         out = await picker("Pick a stock to research.", "stk")
@@ -684,9 +696,8 @@ async def route(data: str, chat: int):
         elif data == "disc:wallet":
             await store.delete(f"wallet:{chat}")
             r = await reply_connect("", chat)
-        elif data == "pf:me":
-            w = await store.get(f"wallet:{chat}")
-            r = await reply_portfolio(w["pubkey"]) if w else await reply_connect("", chat)
+        elif data in ("pf:me", "menu:portfolio"):
+            r = await reply_portfolio_chat("", chat)
         elif data == "go:tz":
             return TZ_ASK, TZ_PICK + NAV
         elif k == "tz" and rest.lstrip("-").isdigit():
@@ -755,6 +766,12 @@ async def route(data: str, chat: int):
 async def set_commands(bot) -> None:
     from aiogram.types import BotCommand
     await bot.set_my_commands([BotCommand(command=c, description=d) for c, d in BOT_COMMANDS])
+    try:
+        await bot.set_my_short_description("Tokenized stock research, alerts and one-tap buys on Solana. Data: CoinGecko.")
+        await bot.set_my_description("🦎 StockGecko: research tokenized stocks, get alerts and a daily brief, and buy in a few taps. "
+                                     "You sign in your own wallet; the bot never holds funds. Prices from the CoinGecko API.")
+    except Exception:
+        logging.warning("bot description not set", exc_info=True)
 
 
 _PERIOD_WORDS = (("month", "30d"), ("30d", "30d"), ("week", "7d"), ("7d", "7d"))
@@ -773,6 +790,15 @@ async def fast_route(text: str):
     if m:
         sym = m.group(1).upper()
         return ("stock", sym) if any(s["ticker"] == sym for s in await coingecko.universe()) else None
+    m = re.match(r"^(?:watch|follow)\s+\$?([a-z]{1,6})(?:\s+-?(\d+(?:\.\d+)?)%?)?$", t)
+    if m and await coingecko.find(m.group(1)):
+        return "watch", f"{m.group(1).upper()} {m.group(2) or ''}".strip()
+    if t.startswith("buy "):
+        toks = [x.lstrip("$") for x in t[4:].replace("of ", " ").split()]
+        sym = next((x for x in toks if x.isalpha() and len(x) <= 6), None)
+        amt = next((x for x in toks if _num(x) is not None), None)
+        if sym and await coingecko.find(sym):
+            return "buy", f"{sym.upper()} {amt or ''}".strip()
     m = re.match(r"^why is \$?([a-z0-9.]{1,12}) (?:moving|up|down|dropping|pumping|dumping)(?: today)?$", t)
     if m and await coingecko.find(m.group(1)):
         return "why", m.group(1).upper()
