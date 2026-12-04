@@ -103,6 +103,22 @@ def _save_mints() -> None:
 _load_mints()
 
 
+_sol = (0.0, None)
+
+
+async def sol_price() -> float | None:
+    """SOL/USD from CoinGecko, cached 2 minutes. Used only to show fee costs in dollars."""
+    global _sol
+    if _sol[1] and time.time() - _sol[0] < 120:
+        return _sol[1]
+    try:
+        d = await _request("/simple/price", {"ids": "solana", "vs_currencies": "usd"})
+        _sol = (time.time(), float(d["solana"]["usd"]))
+    except Exception:
+        pass
+    return _sol[1]
+
+
 def footer() -> str:
     return f"Data: CoinGecko · {time.strftime('%H:%M', time.gmtime())} UTC"
 

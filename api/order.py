@@ -52,11 +52,26 @@ def _summary(o: dict, q: dict) -> dict:
             "cg_price": o["price_usd"], "gap_pct": gap, "impact_pct": float(q.get("priceImpactPct") or 0) * 100}
 
 
+async def _fees(o: dict) -> dict:
+    """Costs outside the swap price: network fee (we cap priority at 0.0001 SOL) and, for a new stock, the
+    refundable token account rent. SOL price comes from CoinGecko."""
+    import coingecko as cg
+    import tools
+    new = None
+    try:
+        r = await tools._rpc("getTokenAccountsByOwner", [o["wallet"], {"mint": o["mint"]}, {"encoding": "jsonParsed"}])
+        new = not (r or {}).get("value")
+    except Exception:
+        logging.warning("token account check failed", exc_info=True)
+    return {"sol_usd": await cg.sol_price(), "net_sol": 0.0001, "rent_sol": 0.00204 if new else 0, "rent_known": new is not None}
+
+
 async def _get(oid: str) -> dict:
     import httpx
     o = await _order(oid)
     async with httpx.AsyncClient(timeout=15) as c:
-        return _summary(o, await _quote(c, o))
+        s = _summary(o, await _quote(c, o))
+    return {**s, **await _fees(o)}
 
 
 async def _build(oid: str, pubkey: str) -> dict:

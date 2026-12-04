@@ -59,3 +59,7 @@ async def smembers(k) -> list:
 async def lpush(k, v, keep=10):
     await _cmd("LPUSH", k, json.dumps(v))
     await _cmd("LTRIM", k, 0, keep - 1)
+
+
+async def lrange(k, a=0, b=-1) -> list:
+    return [json.loads(x) for x in (await _cmd("LRANGE", k, a, b)) or []]

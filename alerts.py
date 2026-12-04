@@ -26,7 +26,7 @@ def avg24(uni: list) -> float:
 def format_alert(kind: str, stock: dict, extra: dict | None = None) -> tuple[str, list]:
     """kind: watch|target|dca|brief|thesis -> (plain text, buttons). Header is added when sent."""
     extra, t = extra or {}, stock.get("ticker", "")
-    buy, why = (f"💸 Buy", f"buy:{t}:50:n"), ("❓ Why", f"why:{t}:n")
+    buy, why = (f"💸 Buy", f"buy:{t}:10:n"), ("❓ Why", f"why:{t}:n")
     if kind == "watch":
         ch, avg = stock["change_24h_pct"], extra["avg"]
         verdict = "stock-specific" if abs(ch - avg) >= tools.SPECIFIC_PP else "sector-wide"
@@ -38,6 +38,9 @@ def format_alert(kind: str, stock: dict, extra: dict | None = None) -> tuple[str
         text = (f"{'📈' if up else '📉'} {t} is now {money(stock['price_usd'])}, "
                 f"{extra['dir']} your {money(extra['level'])} target.")
         kb = [[buy, why]]
+        if extra.get("buy"):  # a buy was prepared for this target; the user still confirms and approves
+            text += f"\nYour ${extra['buy']:g} buy is ready to review."
+            kb = [[(f"💸 Review ${extra['buy']:g} buy", f"buy:{t}:{extra['buy']:g}:n")], [why]]
     else:  # dca, brief, thesis: later steps pass their own text
         text, kb = extra.get("text", ""), extra.get("buttons", [])
     return text + "\n\n" + cg.footer(), kb
@@ -48,9 +51,17 @@ async def add_watch(chat: int, t: str, pct: float) -> None:
     await store.sadd("idx:watch", str(chat))
 
 
-async def add_target(chat: int, t: str, level: float, direction: str, last_price: float) -> None:
-    await store.hset(f"target:{chat}", t, {"level": level, "dir": direction, "last_price": last_price})
+async def add_target(chat: int, t: str, level: float, direction: str, last_price: float, buy: float | None = None) -> None:
+    await store.hset(f"target:{chat}", t, {"level": level, "dir": direction, "last_price": last_price, **({"buy": buy} if buy else {})})
     await store.sadd("idx:target", str(chat))
+
+
+async def set_target_buy(chat: int, t: str, amt: float) -> bool:
+    cfg = (await store.hgetall(f"target:{chat}")).get(t)
+    if not cfg:
+        return False
+    await store.hset(f"target:{chat}", t, {**cfg, "buy": amt})
+    return True
 
 
 async def remove(chat: int, t: str, kinds=KINDS) -> None:
@@ -103,7 +114,7 @@ async def _target_chat(bot, sb, chat: int, by: dict, avg: float) -> int:
             continue
         lvl, d, last = cfg["level"], cfg["dir"], cfg["last_price"]
         if (d == "above" and last < lvl <= price) or (d == "below" and last > lvl >= price):
-            text, kb = format_alert("target", by[t], {"dir": d, "level": lvl})
+            text, kb = format_alert("target", by[t], {"dir": d, "level": lvl, "buy": cfg.get("buy")})
             await bot.send_message(chat, sb.fmt(text), reply_markup=sb.kbd(kb))
             await remove(chat, t, ("target",))  # one-shot
             n += 1

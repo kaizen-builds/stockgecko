@@ -11,13 +11,14 @@ a.b{background:#1a2f23;color:#e8f3ec}#s{margin:8px 0;font-size:14px;min-height:2
 </style></head><body><main>
 <img src="/logo.png" alt="StockGecko" width="64" height="64" style="display:block;margin:0 auto 8px;border-radius:50%">
 <h1>Approve your order</h1><div id="sum"><p style="text-align:center">Loading…</p></div><div id="s"></div><div id="w"></div>
-<p style="font-size:12px;text-align:center">You sign in your own wallet. StockGecko never holds your keys. Not financial advice.</p>
+<p style="font-size:12px;text-align:center">Fees use the SOL price from CoinGecko. You sign in your own wallet. StockGecko never holds your keys. Not financial advice.</p>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/@solana/web3.js@1.98.0/lib/index.iife.min.js"></script>
 <script>
 const o = new URLSearchParams(location.search).get("o") || "";
 const $ = (id) => document.getElementById(id), say = (m) => { $("s").textContent = m; };
 const usd = (v) => "$" + (v >= 1 ? v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : v.toPrecision(3));
+const fee = (sol, S) => S.sol_usd ? `~${usd(sol * S.sol_usd)} (${sol} SOL)` : `${sol} SOL`;
 const found = () => [["Phantom", window.phantom && window.phantom.solana && window.phantom.solana.isPhantom ? window.phantom.solana : null],
   ["Solflare", window.solflare && window.solflare.isSolflare ? window.solflare : null],
   ["Backpack", window.backpack && window.backpack.isBackpack ? window.backpack : null]].filter((x) => x[1]);
@@ -46,6 +47,7 @@ async function approve(p, S) {
   <div class="row"><span>You get about</span><span>${S.units.toPrecision(4)} ${S.ticker}</span></div>
   <div class="row"><span>Jupiter quote</span><span>${usd(S.jupiter_price)}</span></div>
   <div class="row"><span>CoinGecko price</span><span>${usd(S.cg_price)}</span></div>
+  <div class="row"><span>Network fee (max)</span><span>${fee(S.net_sol, S)}</span></div>${S.rent_sol ? `<div class="row"><span>New token account (refundable)</span><span>${fee(S.rent_sol, S)}</span></div>` : ""}
   <div class="row"><span>Wallet</span><span>${S.wallet.slice(0, 4)}…${S.wallet.slice(-4)}</span></div>${warn}`;
   const list = found();
   if (list.length) list.forEach(([n, p]) => { const b = document.createElement("button"); b.textContent = `Approve with ${n}`; b.onclick = () => approve(p, S); $("w").append(b); });

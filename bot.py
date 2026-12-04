@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import logging
 import re
 import os
+import time
 import secrets
 
 import alerts
@@ -80,6 +81,7 @@ BOT_COMMANDS = [
     ("stop", "Stop all alerts"),
     ("subscribe", "Daily morning brief"),
     ("connect", "Link your wallet"),
+    ("log", "My recent trades"),
 ]
 
 
@@ -336,9 +338,23 @@ async def reply_buy(arg: str, chat: int):
             lines.append("⚠️ " + j["warning"])
     else:
         lines.append("Price check unavailable right now.")
+    lines.append("Fees: network under 1¢. A first buy of a stock adds ~0.002 SOL (refundable) for its token account.")
     lines.append(f"Wallet: {w['pubkey'][:4]}…{w['pubkey'][-4:]}\nYou approve in your own wallet. {NFA}")
     amts = [(f"${a}" + (" ✓" if a == amt else ""), f"buy:{t}:{a}") for a in (5, 10, 25)] + [("✏️ Other", f"amt:{t}")]
     return _ok("\n".join(lines) + _foot(), [[(f"✅ Confirm {usd(amt)}", f"cfm:{t}:{amt:g}")], amts, [("✖ Cancel", "menu:home")]])
+
+
+async def reply_log(arg: str, chat: int):
+    try:
+        rows = await store.lrange(f"log:{chat}", 0, 9)
+    except Exception:
+        return _ok(NO_STORE)
+    if not rows:
+        return _ok("No trades yet. Your approved buys will show up here.", [[("💸 Buy a stock", "go:trade")]])
+    day = lambda r: time.strftime("%-d %b %H:%M", time.gmtime(r["ts"]))
+    lines = ["🧾 Recent trades (UTC)"] + [f"{day(r)} · ${r['usd']:g} {r['ticker']}" for r in rows]
+    btn = [[(f"🔎 {r['ticker']} ${r['usd']:g} · {time.strftime('%-d %b', time.gmtime(r['ts']))}", f"https://solscan.io/tx/{r['sig']}")] for r in rows[:5]]
+    return _ok("\n".join(lines) + "\nTap to open a receipt on Solscan.", btn)
 
 
 async def reply_confirm(rest: str, chat: int):
@@ -463,7 +479,7 @@ async def reply_target(arg: str, chat: int):
         logging.exception("add_target failed")
         return _ok(NO_STORE)
     return _ok(f"🎯 Target set: {t} {d} {usd(lvl)} (now {usd(price)}). One alert when it crosses, then it's removed.",
-               [[("📋 My alerts", "menu:alerts")]])
+               [[("💸 Prepare a buy when it hits", f"tbuy:{t}")], [("📋 My alerts", "menu:alerts")]])
 
 
 async def reply_alerts(arg: str, chat: int):
@@ -475,7 +491,7 @@ async def reply_alerts(arg: str, chat: int):
     if not w and not tg:
         return _ok("No alerts yet. Tap below to start.", [[("👁 Watch a stock", "go:watch")], [("☀️ Daily brief", "go:sub")]])
     lines = ["Your alerts:"] + [f"👁 {t}  ±{c['pct']:g}% in 24h" for t, c in w.items()]
-    lines += [f"🎯 {t}  {c['dir']} {usd(c['level'])}" for t, c in tg.items()]
+    lines += [f"🎯 {t}  {c['dir']} {usd(c['level'])}" + (f" · buy ${c['buy']:g} ready" if c.get("buy") else "") for t, c in tg.items()]
     lines.append("Remove: tap below, or /unwatch TICKER. Stop all: /stop")
     btn = [(f"🗑 {t}", f"unw:{t}") for t in w] + [(f"🗑 {t} 🎯", f"unt:{t}") for t in tg]
     return _ok("\n".join(lines), [btn[i:i + 3] for i in range(0, min(len(btn), 9), 3)]
@@ -544,7 +560,7 @@ async def reply_connect(arg: str, chat: int):
         if w:
             a = w["pubkey"]
             return _ok(f"👛 Wallet linked: {a[:4]}…{a[-4:]}\nRead-only. You approve every trade in your wallet.",
-                       [[("👛 My portfolio", "pf:me")], [("🔄 Change wallet", "disc:wallet")]])
+                       [[("👛 My portfolio", "pf:me")], [("🧾 Recent trades", "go:log"), ("🔄 Change wallet", "disc:wallet")]])
         tok = secrets.token_urlsafe(16)
         await store.set(f"conn:{tok}", {"chat": chat, "msg": f"StockGecko wallet link. Code {tok[:8]}. Signing is free and moves no funds."}, ttl=600)
     except Exception:
@@ -554,7 +570,7 @@ async def reply_connect(arg: str, chat: int):
                [[("🔗 Open wallet page", f"{APP_URL}/connect.html?t={tok}")]])
 
 
-CHAT_HANDLERS = {"buy": reply_buy, "trade": reply_buy, "connect": reply_connect, "subscribe": reply_subscribe, "unsubscribe": reply_unsubscribe, "watch": reply_watch, "target": reply_target, "alerts": reply_alerts,
+CHAT_HANDLERS = {"log": reply_log, "buy": reply_buy, "trade": reply_buy, "connect": reply_connect, "subscribe": reply_subscribe, "unsubscribe": reply_unsubscribe, "watch": reply_watch, "target": reply_target, "alerts": reply_alerts,
                  "unwatch": reply_unwatch, "stop": reply_stop}
 
 
@@ -663,6 +679,8 @@ async def route(data: str, chat: int):
             return "☀️ Daily brief: top movers and your watchlist, once a day. Pick a time (your local time).", HOURS + [[("🌍 Change timezone", "go:tz")]] + NAV
         elif data in ("menu:connect", "go:connect"):
             r = await reply_connect("", chat)
+        elif data == "go:log":
+            r = await reply_log("", chat)
         elif data == "disc:wallet":
             await store.delete(f"wallet:{chat}")
             r = await reply_connect("", chat)
@@ -698,6 +716,13 @@ async def route(data: str, chat: int):
         elif k == "buy" and rest:
             t, _, amt = rest.partition(":")
             r = await reply_buy(f"{t} {amt}", chat)
+        elif k == "tbuy" and rest:
+            return f"How much should I prepare when {rest} hits your target?", [[(f"${a}", f"tb:{rest}:{a}") for a in (5, 10, 25)], NAV[0]]
+        elif k == "tb" and rest.count(":") == 1:
+            t, _, a = rest.partition(":")
+            ok = await alerts.set_target_buy(chat, t, float(a))
+            return (f"✅ When {t} hits your target I'll prepare a ${float(a):g} buy. You still confirm and approve it in your wallet."
+                    if ok else "Set a target first: /target " + t + " LEVEL above|below"), [[("📋 My alerts", "menu:alerts")]]
         elif k == "amt" and rest:
             await store.set(f"amt:{chat}", rest, ttl=600)
             return f"How much USD of {rest}? Send a number, like 15.", [[("✖ Cancel", "menu:home")]]
