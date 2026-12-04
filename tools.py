@@ -1,4 +1,5 @@
 """Agent tools. All return plain dicts; every result carries source."""
+import logging
 import os
 import asyncio
 from urllib.parse import quote
@@ -88,11 +89,21 @@ async def _jupiter_gap(mint: str, decimals: int | None, amount_usd: float, cg_pr
 
 
 async def _chain_decimals(mint: str) -> int | None:
-    """Token decimals straight from Solana when CoinGecko doesn't list them."""
+    """Token decimals when CoinGecko doesn't list them: Solana first, then Jupiter's token list."""
     try:
         return int((await _rpc("getTokenSupply", [mint]))["value"]["decimals"])
     except Exception:
-        return None
+        logging.warning("getTokenSupply failed for %s", mint, exc_info=True)
+    try:
+        async with httpx.AsyncClient(timeout=10) as c:
+            r = await c.get("https://lite-api.jup.ag/tokens/v2/search", params={"query": mint})
+            r.raise_for_status()
+            for row in r.json():
+                if row.get("id") == mint and row.get("decimals") is not None:
+                    return int(row["decimals"])
+    except Exception:
+        logging.warning("jupiter token lookup failed for %s", mint, exc_info=True)
+    return None
 
 
 async def trade_link(symbol: str, amount_usd: float | None = None) -> dict:
