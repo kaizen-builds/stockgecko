@@ -196,6 +196,8 @@ async def reply_stock(arg: str = "", fresh: bool = False):
     ag = age_line(s.get("last_updated"))
     if ag:
         lines.append(ag)
+    if (s.get("volume_24h_usd") or 0) < tools.VOL_FLOOR:
+        lines.append("⚠️ Thin trading: this price may not be reliable.")
     kb = [[("🔄 Refresh", f"stk:{t}:r"), ("❓ Why", f"why:{t}"), ("💸 Buy", f"buy:{t}:50")],
           [("⚖️ Compare", f"cmp:{t}")]]
     return _ok("\n".join(lines) + _foot(), kb)

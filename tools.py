@@ -35,7 +35,11 @@ async def top_stocks(period: str = "24h", limit: int = 5, direction: str = "gain
     if key is None:
         return _out({"error": "period must be 24h, 7d or 30d"})
     limit = max(1, min(int(limit or 5), 10))
-    rows = [s for s in await cg.universe() if s.get(key) is not None]
+    rows = [s for s in await cg.universe()
+            if s.get(key) is not None and (s.get("volume_24h_usd") or 0) >= VOL_FLOOR
+            and (s.get("market_cap_usd") or 0) >= MCAP_FLOOR]  # thin tokens give meaningless prices
+    if not rows:
+        return _out({"error": "no stocks met the liquidity floor right now"})
     rows.sort(key=lambda s: s[key], reverse=(direction != "losers"))
     return _out({"period": period, "direction": direction, "stocks": rows[:limit]})
 
