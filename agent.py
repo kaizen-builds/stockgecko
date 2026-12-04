@@ -3,6 +3,7 @@ else Anthropic if ANTHROPIC_API_KEY is set, else a pointer to the slash commands
 import json
 import logging
 import os
+import re
 
 import httpx
 
@@ -108,6 +109,16 @@ def _maybe_card(name: str, result: dict, photos: list) -> dict:
         if png:
             photos[:] = [png]
     return result
+
+
+async def _ticker_rows(reply: str) -> list:
+    """Buttons for every stock the answer mentions, so any answer can lead to a card or a buy."""
+    known = {s["ticker"] for s in await _cg.universe()}
+    seen: list[str] = []
+    for t in re.findall(r"\b[A-Z]{2,6}\b", reply):
+        if t in known and t not in seen:
+            seen.append(t)
+    return [[(f"📊 {t}", f"stk:{t}:n"), (f"💸 Buy {t}", f"buy:{t}:50:n")] for t in seen[:4]]
 
 
 def _json_call(text: str):
@@ -218,6 +229,10 @@ async def ask(user_id: int, text: str) -> tuple[str, list, bytes | None]:
         return FAIL, [], None
     reply = (reply or "").strip() or FAIL
     reply = "\n".join(l for l in reply.splitlines() if not l.startswith("Data:")).rstrip()
+    try:
+        rows = await _ticker_rows(reply)
+    except Exception:
+        rows = []
     note = _cg.stale_note()
     if note and note.lower() not in reply.lower():
         reply += "\n" + note
@@ -231,4 +246,4 @@ async def ask(user_id: int, text: str) -> tuple[str, list, bytes | None]:
         if b[1] not in seen:
             seen.add(b[1])
             out.append(b)
-    return reply, out[:MAX_BUTTONS], photo
+    return reply, out[:MAX_BUTTONS] + rows, photo

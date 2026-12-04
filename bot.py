@@ -168,18 +168,15 @@ async def reply_top(arg: str = ""):
     for i, s in enumerate(r["stocks"], 1):
         lines.append(f"{i}. {s['ticker']}  {usd(s['price_usd'])}  {pct(s[tools.PERIOD_KEY[period]])}")
     row = [(f"• {p}" if p == period else p, f"top:{p}") for p in ("24h", "7d", "30d")]
-    tk = [(s["ticker"], f"stk:{s['ticker']}") for s in r["stocks"]]
+    tk = [(s["ticker"], f"stk:{s['ticker']}:n") for s in r["stocks"]]
     return _ok("\n".join(lines) + _foot(),
                [row, tk[:3], tk[3:], [("⚖️ Compare top 2", f"cmp:top:{period}")]])
 
 
 async def reply_stock(arg: str = "", fresh: bool = False):
     if not arg.strip():
-        tickers = await _liquid_tickers(5)
-        if not tickers:
-            return _ok("No liquid stocks to show right now. Try /stock NVDA.")
-        return _ok("Pick a stock to research.\n" + HINT_STOCK,
-                   reply=[f"/stock {t}" for t in tickers])
+        title, kb = await picker("Pick a stock to research.", "stk")
+        return _ok(title + "\n" + HINT_STOCK, kb)
     s = await tools.lookup_stock(arg.split()[0])
     if "error" in s:
         return _ok(s["error"])
@@ -268,11 +265,8 @@ async def reply_basket(arg: str = ""):
 async def reply_trade(arg: str = ""):
     toks = arg.replace(",", " ").split()
     if not toks:
-        tickers = await _liquid_tickers(5)
-        if not tickers:
-            return _ok("No liquid stocks to show right now. Try /trade TSLA 50.")
-        return _ok("Pick a stock to trade.\n" + HINT_TRADE,
-                   reply=[f"/trade {t} 50" for t in tickers])
+        title, kb = await picker("Pick a stock to trade.", "buy", ":50")
+        return _ok(title + "\n" + HINT_TRADE, kb)
     amount = _num(toks[1]) if len(toks) > 1 else None
     t = await tools.trade_link(toks[0], amount)
     if "error" in t:
@@ -531,7 +525,7 @@ def build_dispatcher():
     from aiogram.filters import Command, CommandObject
     from aiogram.types import (BufferedInputFile, ErrorEvent, InlineKeyboardButton,
                                InlineKeyboardMarkup, KeyboardButton, LinkPreviewOptions,
-                               CallbackQuery, Message, ReplyKeyboardMarkup)
+                               CallbackQuery, Message, ReplyKeyboardMarkup, ReplyKeyboardRemove)
 
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     if not token:
@@ -599,8 +593,17 @@ def build_dispatcher():
         ph = None if done else await m.answer(fmt(PH))
         return await task, ph
 
+    async def clear_old_keyboard(m: Message):
+        """Older versions left a persistent reply keyboard on screen; remove it once."""
+        try:
+            x = await m.answer("🦎", reply_markup=ReplyKeyboardRemove())
+            await x.delete()
+        except Exception:
+            logging.warning("keyboard clear failed", exc_info=True)
+
     @dp.message(Command("start"))
     async def _start(m: Message):
+        await clear_old_keyboard(m)
         text, kb = await start_view(m.chat.id)
         await m.answer(fmt(text), reply_markup=kbd(kb), link_preview_options=nopreview)
 
@@ -617,14 +620,19 @@ def build_dispatcher():
         msg = q.message
         chat = msg.chat.id if msg else q.from_user.id
         try:
-            task = asyncio.ensure_future(route(q.data or "", chat))
+            data = q.data or ""
+            new = data.endswith(":n")  # ":n" = open as a new message so the list stays on screen
+            task = asyncio.ensure_future(route(data[:-2] if new else data, chat))
             done, _ = await asyncio.wait({task}, timeout=1.0)
-            if not done and hasattr(msg, "edit_text"):
+            if not done and not new and hasattr(msg, "edit_text"):
                 await msg.edit_text(fmt(PH))
             out = await task
             if out is None or not hasattr(msg, "edit_text"):
                 raise LookupError(q.data)
-            await msg.edit_text(fmt(out[0]), reply_markup=kbd(out[1]), link_preview_options=nopreview)
+            if new:
+                await msg.answer(fmt(out[0]), reply_markup=kbd(out[1]), link_preview_options=nopreview)
+            else:
+                await msg.edit_text(fmt(out[0]), reply_markup=kbd(out[1]), link_preview_options=nopreview)
         except TelegramBadRequest as e:
             if "message is not modified" not in str(e):
                 logging.warning("callback edit failed: %s", e)
