@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>StockGecko: link wallet</title>
+<link rel="icon" href="/favicon.png">
 <style>
 body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b1410;color:#e8f3ec;font:16px/1.5 system-ui,sans-serif}
 main{width:min(92vw,380px);padding:24px;border:1px solid #1f3a2b;border-radius:16px;background:#0f1d16}
@@ -8,8 +9,9 @@ h1{font-size:20px;margin:0 0 8px}p{margin:0 0 16px;color:#a9c4b3}
 button,a.b{display:block;width:100%;box-sizing:border-box;margin:8px 0;padding:14px;border:0;border-radius:12px;background:#7ed957;color:#0b1410;font:600 16px system-ui;text-align:center;text-decoration:none}
 a.b{background:#1a2f23;color:#e8f3ec}#s{margin-top:12px;font-size:14px;min-height:20px}
 </style></head><body><main>
-<h1>🦎 Link your wallet</h1>
-<p>You sign a free message to prove it's yours. No funds move, and StockGecko never sees your keys.</p>
+<img src="/logo.png" alt="StockGecko" width="72" height="72" style="display:block;margin:0 auto 12px;border-radius:50%">
+<h1 style="text-align:center">Link your wallet</h1>
+<p style="text-align:center">You sign a free message to prove it's yours. No funds move, and StockGecko never sees your keys.</p>
 <div id="w"></div><div id="s"></div>
 </main><script>
 const t = new URLSearchParams(location.search).get("t") || "";
