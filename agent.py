@@ -118,7 +118,7 @@ async def _ticker_rows(reply: str) -> list:
     for t in re.findall(r"\b[A-Z]{2,6}\b", reply):
         if t in known and t not in seen:
             seen.append(t)
-    return [[(f"📊 {t}", f"stk:{t}:n"), (f"💸 Buy {t}", f"buy:{t}:50:n")] for t in seen[:4]]
+    return [[(f"📊 {t}", f"stk:{t}:n"), (f"💸 Buy {t}", f"buy:{t}:10:n")] for t in seen[:4]]
 
 
 def _json_call(text: str):

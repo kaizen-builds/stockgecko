@@ -161,7 +161,7 @@ def _foot(*extras: str) -> str:
 
 HINT_BASKET = "Change it: /basket NVDA AAPL TSLA 100"
 HINT_STOCK = "Or type /stock TICKER, e.g. /stock NVDA."
-HINT_TRADE = "Or type /buy TICKER [usd], e.g. /buy TSLA 50."
+HINT_TRADE = "Or type /buy TICKER [usd], e.g. /buy TSLA 10."
 
 
 async def _liquid_tickers(n: int) -> list[str]:
@@ -216,7 +216,7 @@ async def reply_stock(arg: str = "", fresh: bool = False):
         lines.append(ag)
     if (s.get("volume_24h_usd") or 0) < tools.VOL_FLOOR:
         lines.append("⚠️ Thin trading: this price may not be reliable.")
-    kb = [[("🔄 Refresh", f"stk:{t}:r"), ("❓ Why", f"why:{t}"), ("💸 Buy", f"buy:{t}:50")],
+    kb = [[("🔄 Refresh", f"stk:{t}:r"), ("❓ Why", f"why:{t}"), ("💸 Buy", f"buy:{t}:10")],
           [("⚖️ Compare", f"cmp:{t}"), ("👁 Watch", f"wat:{t}")]]
     return _ok("\n".join(lines) + _foot(), kb)
 
@@ -285,7 +285,7 @@ async def reply_basket(arg: str = ""):
 async def reply_trade(arg: str = ""):
     toks = arg.replace(",", " ").split()
     if not toks:
-        title, kb = await picker("Pick a stock to trade.", "buy", ":50")
+        title, kb = await picker("Pick a stock to trade.", "buy", ":10")
         return _ok(title + "\n" + HINT_TRADE, kb)
     amount = _num(toks[1]) if len(toks) > 1 else None
     t = await tools.trade_link(toks[0], amount)
@@ -308,11 +308,11 @@ async def reply_trade(arg: str = ""):
 async def reply_buy(arg: str, chat: int):
     toks = arg.replace(",", " ").split()
     if not toks:
-        title, kb = await picker("Pick a stock to buy.", "buy", ":50")
+        title, kb = await picker("Pick a stock to buy.", "buy", ":10")
         return _ok(title, kb)
-    amt = _num(toks[1].lstrip("$")) if len(toks) > 1 else 50.0
+    amt = _num(toks[1].lstrip("$")) if len(toks) > 1 else 10.0
     if not amt or not 1 <= amt <= 100000:
-        return _ok("Usage: /buy TICKER [USD], e.g. /buy NVDA 50")
+        return _ok("Usage: /buy TICKER [USD], e.g. /buy NVDA 10 (minimum $1)")
     try:
         w = await store.get(f"wallet:{chat}")
     except Exception:
@@ -337,7 +337,7 @@ async def reply_buy(arg: str, chat: int):
     else:
         lines.append("Price check unavailable right now.")
     lines.append(f"Wallet: {w['pubkey'][:4]}…{w['pubkey'][-4:]}\nYou approve in your own wallet. {NFA}")
-    amts = [(f"${a}" + (" ✓" if a == amt else ""), f"buy:{t}:{a}") for a in (25, 50, 100)]
+    amts = [(f"${a}" + (" ✓" if a == amt else ""), f"buy:{t}:{a}") for a in (5, 10, 25)] + [("✏️ Other", f"amt:{t}")]
     return _ok("\n".join(lines) + _foot(), [[(f"✅ Confirm {usd(amt)}", f"cfm:{t}:{amt:g}")], amts, [("✖ Cancel", "menu:home")]])
 
 
@@ -630,7 +630,7 @@ async def route(data: str, chat: int):
     if data in ("menu:stock", "go:research"):
         out = await picker("Pick a stock to research.", "stk")
     elif data == "go:trade":
-        out = await picker("Pick a stock to trade.", "buy", ":50")
+        out = await picker("Pick a stock to trade.", "buy", ":10")
     else:
         if k == "top" or data == "menu:top":
             r = await reply_top(rest if k == "top" else "24h")
@@ -689,6 +689,9 @@ async def route(data: str, chat: int):
         elif k == "buy" and rest:
             t, _, amt = rest.partition(":")
             r = await reply_buy(f"{t} {amt}", chat)
+        elif k == "amt" and rest:
+            await store.set(f"amt:{chat}", rest, ttl=600)
+            return f"How much USD of {rest}? Send a number, like 15.", [[("✖ Cancel", "menu:home")]]
         elif k == "cfm" and rest:
             r = await reply_confirm(rest, chat)
             if r is None:
@@ -745,6 +748,15 @@ async def fast_route(text: str):
 async def handle_plain_text(user_id: int, text: str) -> tuple[str, list, bytes | None]:
     """Same path as the Telegram text handler, without sending. Never returns empty text."""
     raw = (text or "").strip()
+    if _num(raw.lstrip("$")) is not None:  # answer to "How much USD?"
+        try:
+            pending = await store.get(f"amt:{user_id}")
+            if pending:
+                await store.delete(f"amt:{user_id}")
+                msg, buttons, _, photo = await reply_buy(f"{pending} {raw}", user_id)
+                return msg, buttons or [], photo
+        except Exception:
+            logging.warning("amount reply failed", exc_info=True)
     if tools.is_solana_address(raw):
         msg, buttons, _, photo = await reply_portfolio(raw)
         return (msg or ERR), buttons or [], photo
