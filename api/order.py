@@ -73,7 +73,8 @@ async def _build(oid: str, pubkey: str) -> dict:
         if abs(_summary(o, q)["gap_pct"]) > GAP_BLOCK:
             raise Refused("Jupiter's price is too far from CoinGecko's right now. Try again later.")
         r = await c.post(tools.JUPITER_QUOTE.replace("/quote", "/swap"),
-                         json={"quoteResponse": q, "userPublicKey": o["wallet"], "dynamicComputeUnitLimit": True})
+                         json={"quoteResponse": q, "userPublicKey": o["wallet"], "dynamicComputeUnitLimit": True,
+                               "prioritizationFeeLamports": {"priorityLevelWithMaxLamports": {"maxLamports": 100000, "priorityLevel": "medium"}}})  # cap 0.0001 SOL
         r.raise_for_status()
         return {"tx": r.json()["swapTransaction"]}
 
