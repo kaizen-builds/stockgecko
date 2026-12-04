@@ -1,6 +1,7 @@
 """StockGecko Telegram bot (aiogram 3, long polling). The bot never holds keys or signs."""
 import asyncio
 import html
+from datetime import datetime, timezone
 import logging
 import re
 import os
@@ -74,7 +75,35 @@ BOT_COMMANDS = [
 
 def fmt(text: str) -> str:
     """Header + html.escape: formatters stay plain text, so every dynamic string is escaped here."""
-    return HEAD + "\n" + html.escape(text, quote=False)
+    out = html.escape(text, quote=False)
+    for a, b in (("‹b›", "<b>"), ("‹/b›", "</b>"), ("‹pre›", "<pre>"), ("‹/pre›", "</pre>")):
+        out = out.replace(a, b)  # markers come from our own formatters; data is already escaped
+    return HEAD + "\n" + out
+
+
+BARS = "▁▂▃▄▅▆▇█"
+
+
+def _face(v) -> str:
+    return "⚪" if v is None else ("🟢" if v >= 0 else "🔴")
+
+
+def spark(pts) -> str:
+    lo, hi = min(pts), max(pts)
+    if hi == lo:
+        return BARS[3] * len(pts)
+    return "".join(BARS[min(7, int((p - lo) / (hi - lo) * 8))] for p in pts)
+
+
+def age_line(iso) -> str:
+    """CoinGecko's own last_updated, so an old price is never passed off as live."""
+    try:
+        m = int((datetime.now(timezone.utc) - datetime.fromisoformat(iso.replace("Z", "+00:00"))).total_seconds() // 60)
+    except Exception:
+        return ""
+    if m < 2:
+        return "Price updated just now"
+    return ("⚠️ " if m >= 30 else "") + f"Price updated {m} min ago" if m < 120 else f"⚠️ Price updated {m // 60} h ago"
 
 
 def usd(v) -> str:
@@ -139,10 +168,12 @@ async def reply_top(arg: str = ""):
     for i, s in enumerate(r["stocks"], 1):
         lines.append(f"{i}. {s['ticker']}  {usd(s['price_usd'])}  {pct(s[tools.PERIOD_KEY[period]])}")
     row = [(f"• {p}" if p == period else p, f"top:{p}") for p in ("24h", "7d", "30d")]
-    return _ok("\n".join(lines) + _foot(), [row])
+    tk = [(s["ticker"], f"stk:{s['ticker']}") for s in r["stocks"]]
+    return _ok("\n".join(lines) + _foot(),
+               [row, tk[:3], tk[3:], [("⚖️ Compare top 2", f"cmp:top:{period}")]])
 
 
-async def reply_stock(arg: str = ""):
+async def reply_stock(arg: str = "", fresh: bool = False):
     if not arg.strip():
         tickers = await _liquid_tickers(5)
         if not tickers:
@@ -152,12 +183,25 @@ async def reply_stock(arg: str = ""):
     s = await tools.lookup_stock(arg.split()[0])
     if "error" in s:
         return _ok(s["error"])
-    text = (f"{s['ticker']} ({s['name']})\nPrice: {usd(s['price_usd'])}\n"
-            f"24h: {pct(s['change_24h_pct'])}   7d: {pct(s['change_7d_pct'])}   30d: {pct(s['change_30d_pct'])}\n"
-            f"Market cap: {big(s['market_cap_usd'])}\nVolume 24h: {big(s['volume_24h_usd'])}\n"
-            f"{s['coingecko_url']}" + _foot())
-    t = await tools.trade_link(s["ticker"])
-    return _ok(text, t.get("buttons", []))
+    if fresh:
+        f, pts = await coingecko.fresh_stock(s["id"])
+        s = f or s
+    else:
+        pts = await coingecko.sparkline(s["id"])
+    t = s["ticker"]
+    lines = [f"‹b›{t}‹/b› · {s['name']}", usd(s["price_usd"]),
+             f"{_face(s['change_24h_pct'])} {pct(s['change_24h_pct'])} 24h · "
+             f"{_face(s['change_7d_pct'])} {pct(s['change_7d_pct'])} 7d · "
+             f"{_face(s['change_30d_pct'])} {pct(s['change_30d_pct'])} 30d"]
+    if pts:
+        lines.append(spark(pts) + "  7d")
+    lines.append(f"Mkt cap {big(s['market_cap_usd'])} · Vol 24h {big(s['volume_24h_usd'])}")
+    ag = age_line(s.get("last_updated"))
+    if ag:
+        lines.append(ag)
+    kb = [[("🔄 Refresh", f"stk:{t}:r"), ("❓ Why", f"why:{t}"), ("💸 Buy", f"buy:{t}:50")],
+          [("⚖️ Compare", f"cmp:{t}")]]
+    return _ok("\n".join(lines) + _foot(), kb)
 
 
 async def reply_why(arg: str = ""):
@@ -166,11 +210,27 @@ async def reply_why(arg: str = ""):
     w = await tools.why(arg.split()[0])
     if "error" in w:
         return _ok(w["error"])
+    t = w["ticker"]
     return _ok(
-        f"{w['ticker']} 24h: {pct(w['change_24h_pct'])}\n"
+        f"‹b›{t}‹/b› 24h: {pct(w['change_24h_pct'])}\n"
         f"Universe average 24h: {pct(w['universe_avg_24h_pct'])} ({w['universe_size']} stocks)\n"
-        f"Verdict: {w['verdict']}\n({w['rule']})" + _foot()
+        f"Verdict: {w['verdict']}\n({w['rule']})" + _foot(),
+        [[("📊 Card", f"stk:{t}"), ("⚖️ Compare", f"cmp:{t}")]]
     )
+
+
+async def reply_compare(a: str, b: str):
+    sa, sb = await tools.lookup_stock(a), await tools.lookup_stock(b)
+    if "error" in sa or "error" in sb:
+        return _ok("Couldn't find both stocks. Try /stock NVDA.")
+    rows = [("Price", usd(sa["price_usd"]), usd(sb["price_usd"]))]
+    rows += [(lb, pct(sa[k]), pct(sb[k])) for lb, k in
+             (("24h", "change_24h_pct"), ("7d", "change_7d_pct"), ("30d", "change_30d_pct"))]
+    rows += [("MCap", big(sa["market_cap_usd"]), big(sb["market_cap_usd"])),
+             ("Vol", big(sa["volume_24h_usd"]), big(sb["volume_24h_usd"]))]
+    lines = [f"{'':7}{sa['ticker']:<13}{sb['ticker']}"] + [f"{lb:<7}{x:<13}{y}" for lb, x, y in rows]
+    return _ok("‹pre›" + "\n".join(lines) + "‹/pre›" + _foot(),
+               [[(f"📊 {sa['ticker']}", f"stk:{sa['ticker']}"), (f"📊 {sb['ticker']}", f"stk:{sb['ticker']}")]])
 
 
 async def reply_basket(arg: str = ""):
@@ -365,7 +425,21 @@ async def route(data: str, chat: int):
             r = await reply_top(rest if k == "top" else "24h")
         elif k == "stk" and rest:
             await tick(chat, "lookup")
-            r = await reply_stock(rest)
+            sym, _, fl = rest.partition(":")
+            r = await reply_stock(sym, fresh=(fl == "r"))
+        elif k == "why" and rest:
+            r = await reply_why(rest)
+        elif k == "cmp" and rest.startswith("top:"):
+            tp = await tools.top_stocks(rest[4:], 2, "gainers")
+            if "error" in tp or len(tp.get("stocks", [])) < 2:
+                return None
+            r = await reply_compare(tp["stocks"][0]["ticker"], tp["stocks"][1]["ticker"])
+        elif k == "cmp" and ":" in rest:
+            r = await reply_compare(*rest.split(":", 1))
+        elif k == "cmp" and rest:
+            out = await picker(f"Compare {rest} with:", f"cmp:{rest}")
+            out = out[0], [r_ for r_ in ([b for b in row if not b[1].endswith(":" + rest)] for row in out[1]) if r_]
+            return out[0], out[1] + [NAV]
         elif k == "buy" and rest:
             t, _, amt = rest.partition(":")
             r = await reply_trade(f"{t} {amt}")

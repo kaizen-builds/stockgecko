@@ -193,8 +193,47 @@ def _normalize(row: dict) -> dict:
         "change_24h_pct": row.get("price_change_percentage_24h_in_currency"),
         "change_7d_pct": row.get("price_change_percentage_7d_in_currency"),
         "change_30d_pct": row.get("price_change_percentage_30d_in_currency"),
+        "last_updated": row.get("last_updated"),
         "coingecko_url": f"https://www.coingecko.com/en/coins/{row['id']}",
     }
+
+
+def _eight(pts) -> list | None:
+    """8 evenly spaced points from a 7d series."""
+    pts = [p for p in (pts or []) if p is not None]
+    if len(pts) < 2:
+        return None
+    return [pts[round(i * (len(pts) - 1) / 7)] for i in range(8)]
+
+
+async def sparkline(coin_id: str) -> list | None:
+    """7d sparkline (8 points) for one coin, cached 5 min in Upstash."""
+    try:
+        v = await store.get(f"spark:{coin_id}")
+        if v:
+            return v
+    except Exception:
+        pass
+    return (await fresh_stock(coin_id))[1]
+
+
+async def fresh_stock(coin_id: str) -> tuple[dict | None, list | None]:
+    """One uncached call: current row + sparkline. Used by Refresh and sparkline cache misses."""
+    try:
+        rows = await _request("/coins/markets", {
+            "vs_currency": "usd", "ids": coin_id, "sparkline": "true",
+            "price_change_percentage": "24h,7d,30d"})
+    except Exception:
+        return None, None
+    if not rows:
+        return None, None
+    pts = _eight(((rows[0].get("sparkline_in_7d") or {}).get("price")))
+    if pts:
+        try:
+            await store.set(f"spark:{coin_id}", pts, ttl=300)
+        except Exception:
+            pass
+    return _normalize(rows[0]), pts
 
 
 def _copy_uni() -> list[dict]:
