@@ -353,10 +353,14 @@ async def reply_confirm(rest: str, chat: int):
     q = await tools.trade_link(t, amt)
     if "error" in q:
         return _ok(q["error"])
+    if q.get("decimals") is None:
+        return _ok("I can't price this token safely right now. Try again in a minute.")
     oid = secrets.token_urlsafe(8)
-    await store.set(f"order:{oid}", {"chat": chat, "ticker": t, "mint": q["mint"], "usd": amt, "wallet": w["pubkey"]}, ttl=600)
+    await store.set(f"order:{oid}", {"chat": chat, "ticker": t, "mint": q["mint"], "decimals": q["decimals"], "price_usd": q["price_usd"],
+                                 "usd": amt, "wallet": w["pubkey"]}, ttl=600)
     await policy.record(chat, amt)
-    return _ok(f"✅ Order ready: {usd(amt)} of {t}. Valid 10 minutes.\nOpen the swap and approve in your wallet. I never sign for you." + _foot(), q["buttons"])
+    return _ok(f"✅ Order ready: {usd(amt)} of {t}. Valid 10 minutes.\nTap below, check the numbers and approve in your wallet. I never sign for you." + _foot(),
+               [[("🔏 Approve in wallet", f"{APP_URL}/sign.html?o={oid}")]])
 
 
 

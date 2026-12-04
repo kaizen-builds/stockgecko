@@ -13,6 +13,10 @@
     "api/connect.py": {
       "maxDuration": 30,
       "includeFiles": "assets/**"
+    },
+    "api/order.py": {
+      "maxDuration": 30,
+      "includeFiles": "assets/**"
     }
   }
 }

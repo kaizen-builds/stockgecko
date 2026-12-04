@@ -91,7 +91,7 @@ async def trade_link(symbol: str, amount_usd: float | None = None) -> dict:
     links = _links(mint)
     res = {
         "ticker": s["ticker"], "name": s["name"], "price_usd": s["price_usd"],
-        "mint": mint, **links,
+        "mint": mint, "decimals": dec, **links,
         "buttons": [("Buy on Jupiter", links["jupiter_url"]), ("Open in Phantom", links["phantom_url"])],
     }
     if amount_usd:
