@@ -341,8 +341,12 @@ async def reply_buy(arg: str, chat: int):
         lines.append("Price check unavailable right now.")
     lines.append("Fees: network under 1¢. A first buy of a stock adds ~0.002 SOL (refundable) for its token account.")
     lines.append(f"Wallet: {w['pubkey'][:4]}…{w['pubkey'][-4:]}\nYou approve in your own wallet. {NFA}")
-    amts = [(f"${a}" + (" ✓" if a == amt else ""), f"buy:{t}:{a}") for a in (5, 10, 25)] + [("✏️ Other", f"amt:{t}")]
-    return _ok("\n".join(lines) + _foot(), [[(f"✅ Confirm {usd(amt)}", f"cfm:{t}:{amt:g}")], amts, [("✖ Cancel", "menu:home")]])
+    lines.append("Tap an amount to get your approve link.")
+    amts = [(f"Buy ${a}", f"cfm:{t}:{a}") for a in (5, 10, 25)]
+    rows = [amts, [("✏️ Other amount", f"amt:{t}"), ("✖ Cancel", "menu:home")]]
+    if amt not in (5, 10, 25):  # a custom amount typed earlier
+        rows.insert(0, [(f"✅ Buy {usd(amt)}", f"cfm:{t}:{amt:g}")])
+    return _ok("\n".join(lines) + _foot(), rows)
 
 
 async def reply_log(arg: str, chat: int):
@@ -377,9 +381,19 @@ async def reply_confirm(rest: str, chat: int):
         return _ok(f"🛑 I won't prepare this buy. Jupiter's price for {t} is "
                    + ("unavailable right now." if g is None else f"{pct(g)} away from CoinGecko's.")
                    + " Try a different stock or try again later.", [[("🏠 Menu", "menu:home")]])
+    order = {"chat": chat, "ticker": t, "mint": q["mint"], "decimals": q["decimals"], "price_usd": q["price_usd"],
+             "usd": amt, "wallet": w["pubkey"]}
+    try:  # say "add USDC" here in the chat, before any link or wallet popup
+        from api import order as ord_
+        fees, funds = await ord_._fees(order), await ord_._funds(order)
+        short = ord_._short(order, funds, fees["rent_sol"])
+    except Exception:
+        logging.warning("balance precheck failed", exc_info=True)
+        short = None
+    if short:
+        return _ok("💳 " + short, [[("🔄 Check again", f"cfm:{t}:{amt:g}")], [("🏠 Menu", "menu:home")]])
     oid = secrets.token_urlsafe(8)
-    await store.set(f"order:{oid}", {"chat": chat, "ticker": t, "mint": q["mint"], "decimals": q["decimals"], "price_usd": q["price_usd"],
-                                 "usd": amt, "wallet": w["pubkey"]}, ttl=600)
+    await store.set(f"order:{oid}", order, ttl=600)
     await policy.record(chat, amt)
     return _ok(f"✅ Order ready: {usd(amt)} of {t}. Valid 10 minutes.\nTap below, check the numbers and approve in your wallet. I never sign for you." + _foot(),
                [[("🔏 Approve in wallet", f"{APP_URL}/sign.html?o={oid}")]])
