@@ -6,6 +6,7 @@ import logging
 import re
 import os
 
+import alerts
 import card
 import coingecko  # loads .env
 import store
@@ -29,6 +30,9 @@ HELP_CORE = (
     "/trade TICKER [usd] — a ready-to-sign swap link"
 )
 HELP_MORE = (HELP_CORE + "\n/portfolio ADDRESS — tokenized-stock holdings (read-only)"
+             "\n/watch TICKER [PCT] — alert on a 24h move"
+             "\n/target TICKER LEVEL above|below — one-shot price alert"
+             "\n/alerts — list or remove · /stop — stop all"
              "\n\nYou always sign in your own wallet. This desk never holds funds or signs for you.")
 EXPIRED = "That's expired, try again."
 NAV = [("🏠 Menu", "menu:home")]
@@ -39,8 +43,6 @@ _UNITS = {"usd", "usdc", "dollar", "dollars", "buck", "bucks", "$"}
 CHECK = (("lookup", "Look up a stock"), ("watch", "Watch a stock"), ("connect", "Connect a wallet"))
 TEXTS = {
     "menu:portfolio": "Send /portfolio ADDRESS, or paste a Solana wallet address. Read-only.",
-    "menu:alerts": "Alerts are coming soon. Browse /top for now.",
-    "go:track": "Alerts are coming soon. Browse /top for now.",
     "menu:connect": "Wallet connect is coming soon. For now /trade TICKER gives a swap link you sign yourself.",
 }
 
@@ -70,7 +72,19 @@ BOT_COMMANDS = [
     ("basket", "Build a mix with swap links"),
     ("trade", "Get a ready-to-sign swap link"),
     ("portfolio", "Read tokenized stocks in a wallet"),
+    ("watch", "Alert me when a stock moves"),
+    ("target", "Alert me at a price level"),
+    ("alerts", "See and remove my alerts"),
+    ("stop", "Stop all alerts"),
 ]
+
+
+def kbd(buttons):
+    """[(label, url-or-callback_data) | [row of those]] -> InlineKeyboardMarkup (or None)."""
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+    rows = [[InlineKeyboardButton(text=l, **({"url": u} if u.startswith("http") else {"callback_data": u}))
+             for l, u in (b if isinstance(b, list) else [b])] for b in buttons or []]
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 
 def fmt(text: str) -> str:
@@ -199,7 +213,7 @@ async def reply_stock(arg: str = "", fresh: bool = False):
     if (s.get("volume_24h_usd") or 0) < tools.VOL_FLOOR:
         lines.append("⚠️ Thin trading: this price may not be reliable.")
     kb = [[("🔄 Refresh", f"stk:{t}:r"), ("❓ Why", f"why:{t}"), ("💸 Buy", f"buy:{t}:50")],
-          [("⚖️ Compare", f"cmp:{t}")]]
+          [("⚖️ Compare", f"cmp:{t}"), ("👁 Watch", f"wat:{t}")]]
     return _ok("\n".join(lines) + _foot(), kb)
 
 
@@ -333,6 +347,95 @@ async def reply_portfolio(arg: str = ""):
 HANDLERS = {"top": reply_top, "stock": reply_stock, "why": reply_why,
             "basket": reply_basket, "trade": reply_trade, "portfolio": reply_portfolio}
 
+NO_STORE = "Alerts aren't available right now. Try again in a moment."
+
+
+async def reply_watch(arg: str, chat: int):
+    toks = arg.split()
+    if not toks:
+        title, kb = await picker("Pick a stock to watch.", "wat")
+        return _ok(title + "\nOr: /watch TICKER [PCT]", kb)
+    s = await tools.lookup_stock(toks[0])
+    if "error" in s:
+        return _ok(s["error"])
+    p = _num(toks[1].rstrip("%")) if len(toks) > 1 else WATCH_DEFAULT_PCT
+    if p is None or not 0.5 <= p <= 100:
+        return _ok("Usage: /watch TICKER [PCT], e.g. /watch NVDA 5")
+    t = s["ticker"]
+    try:
+        await alerts.add_watch(chat, t, p)
+    except Exception:
+        logging.exception("add_watch failed")
+        return _ok(NO_STORE)
+    await tick(chat, "watch")
+    return _ok(f"👁 Watching {t}. I'll message you when it moves ±{p:g}% in 24h.\nChange it: /watch {t} 3",
+               [[("📋 My alerts", "menu:alerts"), ("🗑 Unwatch", f"unw:{t}")]])
+
+
+async def reply_target(arg: str, chat: int):
+    toks = arg.split()
+    d = next((("above" if x in ("above", ">") else "below") for x in toks if x in ("above", "below", ">", "<")), None)
+    toks = [x for x in toks if x not in ("above", "below", ">", "<")]
+    lvl = _num(toks[1].lstrip("$")) if len(toks) > 1 else None
+    if not toks or not lvl or lvl <= 0:
+        return _ok("Usage: /target TICKER LEVEL above|below, e.g. /target TSLA 250 above")
+    s = await tools.lookup_stock(toks[0])
+    if "error" in s:
+        return _ok(s["error"])
+    t, price = s["ticker"], s["price_usd"]
+    if price is None:
+        return _ok(f"No price for {t} right now. Try again soon.")
+    d = d or ("above" if lvl > price else "below")
+    if (d == "above") != (lvl > price):
+        return _ok(f"{t} is {usd(price)} now, so {usd(lvl)} is already {'below' if d == 'above' else 'above'} it. "
+                   f"Pick a level {d} the current price.")
+    try:
+        await alerts.add_target(chat, t, lvl, d, price)
+    except Exception:
+        logging.exception("add_target failed")
+        return _ok(NO_STORE)
+    return _ok(f"🎯 Target set: {t} {d} {usd(lvl)} (now {usd(price)}). One alert when it crosses, then it's removed.",
+               [[("📋 My alerts", "menu:alerts")]])
+
+
+async def reply_alerts(arg: str, chat: int):
+    try:
+        w, tg = await alerts.listing(chat)
+    except Exception:
+        logging.exception("alerts listing failed")
+        return _ok(NO_STORE)
+    if not w and not tg:
+        return _ok("No alerts yet.\n/watch NVDA — alert on a 5% move\n/target TSLA 250 above — price alert",
+                   [[("👁 Watch a stock", "go:watch")]])
+    lines = ["Your alerts:"] + [f"👁 {t}  ±{c['pct']:g}% in 24h" for t, c in w.items()]
+    lines += [f"🎯 {t}  {c['dir']} {usd(c['level'])}" for t, c in tg.items()]
+    lines.append("Remove: tap below, or /unwatch TICKER. Stop all: /stop")
+    btn = [(f"🗑 {t}", f"unw:{t}") for t in w] + [(f"🗑 {t} 🎯", f"unt:{t}") for t in tg]
+    return _ok("\n".join(lines), [btn[i:i + 3] for i in range(0, min(len(btn), 9), 3)])
+
+
+async def reply_unwatch(arg: str, chat: int):
+    if not arg.split():
+        return await reply_alerts("", chat)
+    t = arg.split()[0].upper().lstrip("$")
+    try:
+        await alerts.remove(chat, t)
+    except Exception:
+        return _ok(NO_STORE)
+    return _ok(f"Removed {t} from your alerts.")
+
+
+async def reply_stop(arg: str, chat: int):
+    try:
+        await alerts.purge(chat)
+    except Exception:
+        return _ok(NO_STORE)
+    return _ok("All alerts stopped. Start again anytime with /watch.")
+
+
+CHAT_HANDLERS = {"watch": reply_watch, "target": reply_target, "alerts": reply_alerts,
+                 "unwatch": reply_unwatch, "stop": reply_stop}
+
 
 def take_amount(toks):
     """'50', '$50', '50 usd', '50 bucks' at the end -> (amount, remaining tokens)."""
@@ -364,7 +467,7 @@ async def run(name: str, arg: str, chat: int):
             except Exception:
                 logging.warning("pending save failed", exc_info=True)
             return _ok(f"Did you mean {s}?", [[("Yes", f"yes:{s}"), ("No", f"no:{s}")]])
-    r = await HANDLERS[name](arg)
+    r = await (CHAT_HANDLERS[name](arg, chat) if name in CHAT_HANDLERS else HANDLERS[name](arg))
     if not r[1] and any(w in r[0] for w in ERR_WORDS):
         r = _ok(r[0], [("↻ Retry", f"retry:{name}:{arg}"[:60])])
     return r
@@ -390,7 +493,7 @@ async def start_view(chat: int):
     ck = u.get("checklist") or {}
     text = "What do you want to do?\n\n" + "\n".join(("🟢 " if ck.get(k) else "⚪ ") + t for k, t in CHECK)
     kb = [[("🔎 Research", "go:research"), ("💸 Trade", "go:trade"), ("🔔 Track", "go:track")],
-          [("How's NVDA?", "stk:NVDA")], [("Top this week", "top:7d")], [("AI basket", "menu:baskets")],
+          [("💬 How's NVDA?", "stk:NVDA")], [("🔥 Top this week", "top:7d")], [("🧺 AI basket", "menu:baskets")],
           [("📈 Top", "menu:top"), ("🔎 Stock", "menu:stock")], [("🧺 Baskets", "menu:baskets"), ("👛 Portfolio", "menu:portfolio")],
           [("🔔 Alerts", "menu:alerts"), ("🔗 Connect", "menu:connect")]]
     return text, kb
@@ -425,6 +528,19 @@ async def route(data: str, chat: int):
             r = await reply_stock(sym, fresh=(fl == "r"))
         elif k == "why" and rest:
             r = await reply_why(rest)
+        elif k == "wat":
+            r = await reply_watch(rest, chat)
+        elif data in ("menu:alerts", "go:track"):
+            r = await reply_alerts("", chat)
+        elif data == "go:watch":
+            out = await picker("Pick a stock to watch.", "wat")
+            return out[0], out[1] + [NAV]
+        elif k == "mute" and rest:
+            await store.set(f"cd:{chat}:{rest}", 1, ttl=6 * 3600)
+            return f"🔕 {rest} muted for 6h.", NAV
+        elif k in ("unw", "unt") and rest:
+            await alerts.remove(chat, rest, ("watch",) if k == "unw" else ("target",))
+            return f"Removed {rest}.", NAV
         elif k == "cmp" and rest.startswith("top:"):
             tp = await tools.top_stocks(rest[4:], 2, "gainers")
             if "error" in tp or len(tp.get("stocks", [])) < 2:
@@ -443,7 +559,7 @@ async def route(data: str, chat: int):
             r = await reply_basket("")
         elif k == "retry":
             n, _, a = rest.partition(":")
-            if n not in HANDLERS:
+            if n not in HANDLERS and n not in CHAT_HANDLERS:
                 return None
             r = await run(n, a, chat)
         elif k == "no":
@@ -535,11 +651,6 @@ def build_dispatcher():
     bot = Bot(token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()
     nopreview = LinkPreviewOptions(is_disabled=True)
-
-    def kbd(buttons):
-        rows = [[InlineKeyboardButton(text=l, **({"url": u} if u.startswith("http") else {"callback_data": u}))
-                 for l, u in (b if isinstance(b, list) else [b])] for b in buttons or []]
-        return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
     async def send(m: Message, text: str, buttons=None, reply=None, photo=None, ph=None):
         if not (text or "").strip():
@@ -656,7 +767,7 @@ def build_dispatcher():
                 await tick(m.chat.id, "lookup")
         return h
 
-    for n in HANDLERS:
+    for n in (*HANDLERS, *CHAT_HANDLERS):
         dp.message.register(mk(n), Command(n))
 
     @dp.message()

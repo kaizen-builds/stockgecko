@@ -107,6 +107,11 @@ def footer() -> str:
     return f"Data: CoinGecko · {time.strftime('%H:%M', time.gmtime())} UTC"
 
 
+def snapshot_age() -> float | None:
+    """Seconds since the universe snapshot was fetched (None if never)."""
+    return time.time() - _uni_fetched_at if _uni_data is not None and _uni_fetched_at else None
+
+
 def stale_note() -> str | None:
     """Set only when market data was served from an expired cache after a failed refresh."""
     if not _uni_served_stale or _uni_data is None or not _uni_fetched_at:

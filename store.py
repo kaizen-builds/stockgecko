@@ -35,6 +35,10 @@ async def hset(k, f, v):
     await _cmd("HSET", k, f, json.dumps(v))
 
 
+async def hdel(k, *f):
+    await _cmd("HDEL", k, *f)
+
+
 async def hgetall(k) -> dict:
     flat = await _cmd("HGETALL", k) or []
     return {flat[i]: _j(flat[i + 1]) for i in range(0, len(flat), 2)}

@@ -5,6 +5,10 @@
     "api/webhook.py": {
       "maxDuration": 60,
       "includeFiles": "assets/**"
+    },
+    "api/cron.py": {
+      "maxDuration": 60,
+      "includeFiles": "assets/**"
     }
   }
 }

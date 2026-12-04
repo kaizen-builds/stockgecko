@@ -149,8 +149,9 @@ async def why(symbol: str) -> dict:
         return _out({"error": f"stock not found: {symbol}"})
     if s["change_24h_pct"] is None:
         return _out({"error": "no 24h change for this stock"})
-    ch = [u["change_24h_pct"] for u in await cg.universe() if u["change_24h_pct"] is not None]
-    avg = sum(ch) / len(ch)
+    ch = [u["change_24h_pct"] for u in await cg.universe()
+          if u["change_24h_pct"] is not None and (u.get("volume_24h_usd") or 0) >= VOL_FLOOR]
+    avg = sum(ch) / len(ch) if ch else 0.0
     diff = s["change_24h_pct"] - avg
     return _out({
         "ticker": s["ticker"], "change_24h_pct": s["change_24h_pct"],
