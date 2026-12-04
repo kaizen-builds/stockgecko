@@ -9,6 +9,8 @@ from pathlib import Path
 
 import httpx
 
+import store
+
 UNIVERSE_TTL = 90  # seconds; shared across all users
 MINT_TTL = 86400
 RETRY_BACKOFF = (5, 15)  # seconds, after a 429
@@ -40,6 +42,7 @@ _uni_fetched_at = 0.0
 _uni_served_stale = False
 _uni_retry_after = 0.0
 _uni_lock: asyncio.Lock | None = None
+SNAP_KEY = "uni:v1"
 _loop = None
 
 _mints: dict = {}
@@ -198,6 +201,19 @@ def _copy_uni() -> list[dict]:
     return [dict(s) for s in _uni_data or []]
 
 
+async def _load_snapshot() -> dict | None:
+    """Universe snapshot shared across serverless instances (Upstash)."""
+    try:
+        return await store.get(SNAP_KEY)
+    except Exception:
+        return None
+
+
+def _adopt(snap: dict, stale: bool = False) -> None:
+    global _uni_data, _uni_fetched_at, _uni_served_stale
+    _uni_data, _uni_fetched_at, _uni_served_stale = snap["data"], snap["ts"], stale
+
+
 async def _refresh_universe() -> list[dict]:
     global _uni_data, _uni_fetched_at, _uni_served_stale, _uni_retry_after
     backoffs = (RETRY_BACKOFF[0],) if _uni_data else RETRY_BACKOFF
@@ -228,6 +244,10 @@ async def _refresh_universe() -> list[dict]:
         _uni_fetched_at = time.time()
         _uni_served_stale = False
         _uni_retry_after = 0.0
+        try:
+            await store.set(SNAP_KEY, {"ts": _uni_fetched_at, "data": _uni_data}, ttl=900)
+        except Exception:
+            pass
         return _copy_uni()
     except Exception:
         if _uni_data is not None:
@@ -254,7 +274,17 @@ async def universe() -> list[dict]:
             return _copy_uni()
         if _uni_data is not None and now - _uni_fetched_at < UNIVERSE_TTL:
             return _copy_uni()
-        return await _refresh_universe()
+        snap = await _load_snapshot()
+        if snap and now - snap["ts"] < UNIVERSE_TTL:
+            _adopt(snap)
+            return _copy_uni()
+        try:
+            return await _refresh_universe()
+        except Exception:
+            if snap:  # CoinGecko failed on a cold instance: serve the shared snapshot as stale
+                _adopt(snap, stale=True)
+                return _copy_uni()
+            raise
 
 
 async def find(query: str) -> dict | None:

@@ -2,6 +2,7 @@
 import asyncio
 import html
 import logging
+import re
 import os
 
 import card
@@ -395,11 +396,40 @@ async def set_commands(bot) -> None:
     await bot.set_my_commands([BotCommand(command=c, description=d) for c, d in BOT_COMMANDS])
 
 
+_PERIOD_WORDS = (("month", "30d"), ("30d", "30d"), ("week", "7d"), ("7d", "7d"))
+
+
+async def fast_route(text: str):
+    """Obvious data questions skip the LLM entirely: (command, arg) or None."""
+    t = text.strip().lower().rstrip("?!. ")
+    if not t or len(t.split()) > 6:
+        return None
+    if t.split()[0] == "top" and len(t.split()) <= 4:
+        return "top", next((p for w, p in _PERIOD_WORDS if w in t), "24h")
+    m = (re.match(r"^(?:how'?s|hows|price of|price|what'?s|whats|check)\s+\$?([a-z0-9.]{1,12})$", t)
+         or re.match(r"^\$?([a-z0-9.]{1,12})\s+price$", t)
+         or re.match(r"^\$?([a-z]{1,6})$", t))
+    if m:
+        sym = m.group(1).upper()
+        return ("stock", sym) if any(s["ticker"] == sym for s in await coingecko.universe()) else None
+    m = re.match(r"^why is \$?([a-z0-9.]{1,12}) (?:moving|up|down|dropping|pumping|dumping)(?: today)?$", t)
+    if m and await coingecko.find(m.group(1)):
+        return "why", m.group(1).upper()
+    return None
+
+
 async def handle_plain_text(user_id: int, text: str) -> tuple[str, list, bytes | None]:
     """Same path as the Telegram text handler, without sending. Never returns empty text."""
     raw = (text or "").strip()
     if tools.is_solana_address(raw):
         msg, buttons, _, photo = await reply_portfolio(raw)
+        return (msg or ERR), buttons or [], photo
+    try:
+        fast = await fast_route(raw)
+    except Exception:
+        fast = None
+    if fast:
+        msg, buttons, _, photo = await run(fast[0], fast[1], user_id)
         return (msg or ERR), buttons or [], photo
     import agent
     photo = None
@@ -482,6 +512,12 @@ def build_dispatcher():
             except Exception:
                 logging.exception("send_photo failed")
 
+    async def typing(m: Message):
+        try:
+            await m.bot.send_chat_action(m.chat.id, "typing")
+        except Exception:
+            logging.warning("typing action failed", exc_info=True)
+
     async def slow(m: Message, coro):
         """Run coro; if it takes >1s show 'Checking CoinGecko…' to edit into the answer later."""
         task = asyncio.ensure_future(coro)
@@ -525,10 +561,7 @@ def build_dispatcher():
 
     def mk(name):
         async def h(m: Message, command: CommandObject):
-            try:
-                await m.bot.send_chat_action(m.chat.id, "typing")
-            except Exception:
-                logging.warning("typing action failed", exc_info=True)
+            asyncio.ensure_future(typing(m))
             try:
                 (text, buttons, reply, photo), ph = await slow(m, run(name, command.args or "", m.chat.id))
             except Exception:
@@ -547,10 +580,7 @@ def build_dispatcher():
         if not m.text or m.text.startswith("/"):
             logging.info("text handler skip: %r", (m.text or "")[:80])
             return
-        try:
-            await m.bot.send_chat_action(m.chat.id, "typing")
-        except Exception:
-            logging.warning("typing action failed", exc_info=True)
+        asyncio.ensure_future(typing(m))
         (text, buttons, photo), ph = await slow(m, handle_plain_text(m.from_user.id, m.text))
         await send(m, text, buttons, photo=photo, ph=ph)
 
