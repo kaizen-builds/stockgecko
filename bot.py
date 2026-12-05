@@ -28,6 +28,7 @@ EXAMPLES = (
 HELP_CORE = (
     "/top [24h|7d|30d] — top movers\n"
     "/stock TICKER — price, changes, market cap\n"
+    "/research TICKER — smart research + a suggested alert\n"
     "/why TICKER — stock-specific or sector-wide?\n"
     "/basket T1 T2 [usd] — a mix, with swap links\n"
     "/buy TICKER [usd] — buy with one confirm"
@@ -70,7 +71,8 @@ BOT_DESCRIPTION = (
 BOT_COMMANDS = [
     ("start", "Open the menu"),
     ("top", "Top movers"),
-    ("stock", "Research a stock"),
+    ("research", "Smart research on a stock"),
+    ("stock", "Price card for a stock"),
     ("buy", "Buy in a few taps"),
     ("portfolio", "Your tokenized stocks"),
     ("watch", "Alert me on a big move"),
@@ -219,8 +221,35 @@ async def reply_stock(arg: str = "", fresh: bool = False):
         lines.append(ag)
     if (s.get("volume_24h_usd") or 0) < tools.VOL_FLOOR:
         lines.append("⚠️ Thin trading: this price may not be reliable.")
-    kb = [[("🔄 Refresh", f"stk:{t}:r"), ("❓ Why", f"why:{t}"), ("💸 Buy", f"buy:{t}:10")],
+    kb = [[("🔄 Refresh", f"stk:{t}:r"), ("🧠 Research", f"rsc:{t}"), ("💸 Buy", f"buy:{t}:10")],
           [("⚖️ Compare", f"cmp:{t}"), ("👁 Watch", f"wat:{t}")]]
+    return _ok("\n".join(lines) + _foot(), kb)
+
+
+async def reply_research(arg: str = ""):
+    if not arg.strip():
+        title, kb = await picker("Pick a stock to research.", "rsc")
+        return _ok(title, kb)
+    r = await tools.research(arg.split()[0])
+    if "error" in r:
+        return _ok(r["error"])
+    t, sg = r["ticker"], r["suggestion"]
+    import agent
+    take = await agent.note(t, r["signals"])
+    lines = [f"🧠 ‹b›{t} research‹/b› · {usd(r['price_usd'])}",
+             f"24h {pct(r['change_24h_pct'])} (sector {pct(r['sector_avg_24h_pct'])}) · "
+             f"7d {pct(r['change_7d_pct'])} · 30d {pct(r['change_30d_pct'])}"]
+    if r.get("rank_7d"):
+        lines.append(f"Week rank: #{r['rank_7d']} of {r['rank_of']} liquid xStocks")
+    if r.get("low_7d") is not None:
+        lines.append(f"7d range: {usd(r['low_7d'])} – {usd(r['high_7d'])}")
+    lines += ["", *[f"• {x}" for x in r["signals"]]]
+    if take:
+        lines += ["", f"💬 {take}"]
+    lines += ["", f"Suggested: alert me {sg['label']} ({sg['dir']} {usd(sg['level'])})", NFA]
+    lvl = f"{sg['level']:g}"
+    kb = [[(f"🔔 Set that alert", f"rst:{t}:{sg['dir'][0]}:{lvl}")],
+          [("📊 Card", f"stk:{t}"), ("💸 Buy", f"buy:{t}:10")]]
     return _ok("\n".join(lines) + _foot(), kb)
 
 
@@ -462,7 +491,7 @@ async def reply_portfolio_chat(arg: str, chat: int):
     return msg, kb, rep, photo
 
 
-HANDLERS = {"top": reply_top, "stock": reply_stock, "why": reply_why, "basket": reply_basket}
+HANDLERS = {"top": reply_top, "stock": reply_stock, "why": reply_why, "basket": reply_basket, "research": reply_research}
 
 NO_STORE = "Alerts aren't available right now. Try again in a moment."
 
@@ -630,7 +659,7 @@ async def run(name: str, arg: str, chat: int):
         except Exception:
             logging.warning("last_amount unavailable", exc_info=True)
         arg = " ".join(rest + ([f"{amt:g}"] if amt and rest else []))
-    tok = arg.split()[0] if name in ("stock", "why", "trade") and arg.strip() else ""
+    tok = arg.split()[0] if name in ("stock", "why", "trade", "research") and arg.strip() else ""
     if tok and not await coingecko.find(tok):
         s = await coingecko.suggest(tok)
         if s:
@@ -689,7 +718,7 @@ async def route(data: str, chat: int):
     if data in TEXTS and data != "menu:portfolio":
         return TEXTS[data], NAV
     if data in ("menu:stock", "go:research"):
-        out = await picker("Pick a stock to research.", "stk")
+        out = await picker("Pick a stock to research.", "rsc")
     elif data == "go:trade":
         out = await picker("Pick a stock to trade.", "buy", ":10")
     else:
@@ -701,6 +730,11 @@ async def route(data: str, chat: int):
             r = await reply_stock(sym, fresh=(fl == "r"))
         elif k == "why" and rest:
             r = await reply_why(rest)
+        elif k == "rsc":
+            r = await reply_research(rest)
+        elif k == "rst" and rest.count(":") == 2:
+            t_, d_, l_ = rest.split(":")
+            r = await reply_target(f"{t_} {l_} {'above' if d_ == 'a' else 'below'}", chat)
         elif k == "wat":
             r = await reply_watch(rest, chat)
         elif data in ("menu:alerts", "go:track"):
@@ -825,6 +859,10 @@ async def fast_route(text: str):
         amt = next((x for x in toks if _num(x) is not None), None)
         if sym and await coingecko.find(sym):
             return "buy", f"{sym.upper()} {amt or ''}".strip()
+    m = (re.match(r"^(?:research|analy[sz]e|study|deep dive(?: on)?|tell me about|should i buy|is) \$?([a-z0-9.]{1,12})(?: a good buy| worth it| worth buying)?$", t)
+         or re.match(r"^why is \$?([a-z0-9.]{1,12}) (?:moving|up|down|dropping|pumping|dumping)(?: today)?$", t))
+    if m and await coingecko.find(m.group(1)):
+        return "research", m.group(1).upper()
     m = re.match(r"^why is \$?([a-z0-9.]{1,12}) (?:moving|up|down|dropping|pumping|dumping)(?: today)?$", t)
     if m and await coingecko.find(m.group(1)):
         return "why", m.group(1).upper()

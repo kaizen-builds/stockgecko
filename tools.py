@@ -420,6 +420,94 @@ async def portfolio(address: str) -> dict:
     })
 
 
+async def research(symbol: str) -> dict:
+    """Several CoinGecko checks on one stock, computed in code. Returns facts, plain-word signals and one
+    suggested alert. No language model is involved here: every number below comes from CoinGecko."""
+    s = await cg.find(symbol)
+    if not s:
+        return _out({"error": f"stock not found: {symbol}"})
+    if s.get("price_usd") is None or s.get("change_24h_pct") is None:
+        return _out({"error": f"no live price for {s['ticker']} right now"})
+    t, price = s["ticker"], s["price_usd"]
+    liquid = dedupe([u for u in await cg.universe() if u.get("change_24h_pct") is not None
+                     and (u.get("volume_24h_usd") or 0) >= VOL_FLOOR and (u.get("market_cap_usd") or 0) >= MCAP_FLOOR])
+    avg = lambda k: (sum(u[k] for u in liquid if u.get(k) is not None) / max(1, sum(u.get(k) is not None for u in liquid)))
+    a24, a7 = avg("change_24h_pct"), avg("change_7d_pct")
+    c24, c7, c30 = s["change_24h_pct"], s.get("change_7d_pct"), s.get("change_30d_pct")
+    signals, facts = [], {"ticker": t, "name": s.get("name"), "price_usd": price, "change_24h_pct": c24,
+                          "change_7d_pct": c7, "change_30d_pct": c30, "sector_avg_24h_pct": a24,
+                          "sector_avg_7d_pct": a7, "universe_size": len(liquid)}
+
+    # 1. Own move or the sector's?
+    own = abs(c24 - a24) >= SPECIFIC_PP
+    signals.append(("Today's move is its own, not the sector's." if own else "Today it is moving with the sector.")
+                   + (" It is doing better than the group." if c24 > a24 + SPECIFIC_PP else
+                      " It is doing worse than the group." if c24 < a24 - SPECIFIC_PP else ""))
+
+    # 2. Rank on the week among liquid stocks.
+    ranked = sorted([u for u in liquid if u.get("change_7d_pct") is not None], key=lambda u: u["change_7d_pct"], reverse=True)
+    pos = next((i + 1 for i, u in enumerate(ranked) if u["ticker"] == t), None)
+    if pos:
+        facts.update(rank_7d=pos, rank_of=len(ranked))
+        third = len(ranked) / 3
+        signals.append("One of the stronger stocks this week." if pos <= third else
+                       "One of the weaker stocks this week." if pos > 2 * third else "Middle of the pack this week.")
+
+    # 3. Trend shape: week vs month, and today vs the week.
+    if c7 is not None and c30 is not None:
+        if c7 < 0 and c30 < -10:
+            signals.append("It has been falling for a month, not just this week.")
+        elif c7 > 0 and c30 > 10:
+            signals.append("It has been climbing for a month, not just this week.")
+        elif c30 < -10 and c7 > 0:
+            signals.append("It is bouncing this week after a weak month.")
+        elif c30 > 10 and c7 < 0:
+            signals.append("It is pulling back this week after a strong month.")
+    if c7 is not None and abs(c7) >= 3 and (c24 > 0) != (c7 > 0) and abs(c24) >= 1:
+        signals.append("Today runs against this week's direction.")
+
+    # 4. Where the price sits in its 7-day range (CoinGecko sparkline).
+    pts = await cg.sparkline(s["id"])
+    lo = hi = None
+    if pts:
+        lo, hi = min(pts + [price]), max(pts + [price])
+        facts.update(low_7d=lo, high_7d=hi)
+        if hi > lo:
+            where = (price - lo) / (hi - lo)
+            facts["range_position_pct"] = round(where * 100)
+            signals.append("Trading near its 7-day high." if where >= 0.8 else
+                           "Trading near its 7-day low." if where <= 0.2 else "Trading mid-range for the week.")
+
+    # 5. Trading activity for its size vs other xStocks (volume / market cap).
+    vol, mcap = s.get("volume_24h_usd") or 0, s.get("market_cap_usd") or 0
+    turns = sorted(u["volume_24h_usd"] / u["market_cap_usd"] for u in liquid if u.get("market_cap_usd"))
+    if mcap and turns:
+        ratio = (vol / mcap) / (turns[len(turns) // 2] or 1)
+        facts["activity_vs_typical"] = round(ratio, 1)
+        if ratio >= 2:
+            signals.append("Unusually heavy trading for its size.")
+        elif ratio <= 0.5:
+            signals.append("Quiet trading for its size.")
+
+    # 6. Can it be traded safely?
+    thin = vol < VOL_FLOOR or mcap < MCAP_FLOOR
+    signals.append("Thin trading: prices can jump, so be careful." if thin else "Liquid enough to trade.")
+    facts["liquid"] = not thin
+
+    # One suggested alert, computed here (round levels, always on the right side of the price).
+    step = 0.05
+    if c24 <= -3 or (lo is not None and hi > lo and (price - lo) / (hi - lo) <= 0.2):
+        lvl, d, why_ = price * (1 - step), "below", "if it falls another 5%"
+    elif lo is not None and hi > lo and (price - lo) / (hi - lo) >= 0.8:
+        lvl, d, why_ = max(hi, price) * 1.02, "above", "if it breaks above this week's high"
+    else:
+        lvl, d, why_ = price * (1 + step), "above", "if it rises 5%"
+    lvl = round(lvl, 2 if lvl < 100 else 1 if lvl < 1000 else 0)
+    facts["suggestion"] = {"level": lvl, "dir": d, "label": why_}
+    facts["signals"] = signals
+    return _out(facts)
+
+
 _SYM = {"symbol": {"type": "string", "description": "Ticker like NVDA or TSLA"}}
 TOOL_SCHEMAS = [
     {"name": "top_stocks", "description": "Top tokenized stocks by price change over a period.",
@@ -436,6 +524,8 @@ TOOL_SCHEMAS = [
          "symbols": {"type": "array", "items": {"type": "string"}},
          "weights": {"type": "array", "items": {"type": "number"}},
          "amount_usd": {"type": "number"}}, "required": ["symbols"]}},
+    {"name": "research", "description": "Full research on one stock: own move vs sector, rank this week, month trend, place in 7-day range, trading activity, liquidity, plus a suggested alert. Use for 'research X', 'analyze X', 'should I buy X', 'is X a good buy', 'tell me about X'.",
+     "input_schema": {"type": "object", "properties": _SYM, "required": ["symbol"]}},
     {"name": "why", "description": "Is a stock's 24h move stock-specific or sector-wide vs the universe average.",
      "input_schema": {"type": "object", "properties": _SYM, "required": ["symbol"]}},
     {"name": "ideas",
@@ -454,7 +544,7 @@ TOOL_SCHEMAS = [
 ]
 
 _DISPATCH = {"top_stocks": top_stocks, "lookup_stock": lookup_stock, "trade_link": trade_link,
-             "build_basket": build_basket, "why": why, "ideas": ideas, "universe_stats": universe_stats,
+             "build_basket": build_basket, "why": why, "research": research, "ideas": ideas, "universe_stats": universe_stats,
              "portfolio": portfolio}
 
 

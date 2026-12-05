@@ -205,6 +205,38 @@ async def _ask_anthropic(key: str, hist: list, text: str, buttons: list, photos:
     return "I couldn't finish that. Try a command like /stock NVDA."
 
 
+NOTE_PROMPT = ("You write a two-sentence research note for a tokenized stock, for a beginner on a phone. "
+               "Use ONLY the signals given. Sentence 1: what is going on. Sentence 2: what to watch next. "
+               "Never write any digit, price, or percent. Never tell the reader to buy or sell. Plain words, under 45 words.")
+
+
+async def note(ticker: str, signals: list[str]) -> str | None:
+    """Two plain sentences from computed signals. Returns None if no model, on error, or if the model
+    wrote any digit (numbers must come from CoinGecko, never from the model)."""
+    key = os.getenv("SERV_API_KEY", "").strip()
+    if not key:
+        return None
+    msgs = [{"role": "system", "content": NOTE_PROMPT},
+            {"role": "user", "content": f"{ticker}:\n- " + "\n- ".join(signals)}]
+    try:
+        async with httpx.AsyncClient(timeout=12) as c:
+            for tok_key in ("max_tokens", "max_completion_tokens"):
+                r = await c.post(f"{SERV_BASE}/chat/completions", headers={"Authorization": f"Bearer {key}"},
+                                 json={"model": SERV_MODEL or DEFAULT_MODEL, "messages": msgs, tok_key: 120})
+                if r.status_code == 400 and tok_key in r.text:
+                    continue
+                r.raise_for_status()
+                m = (((r.json().get("choices") or [None])[0]) or {}).get("message") or {}
+                out = " ".join(_message_text(m).split())
+                if not out or any(ch.isdigit() for ch in out) or len(out) > 400:
+                    logging.info("research note rejected: %r", out[:120])
+                    return None
+                return out
+    except Exception as e:
+        logging.warning("research note failed: %s", e)
+    return None
+
+
 async def ask(user_id: int, text: str) -> tuple[str, list, bytes | None]:
     serv = os.getenv("SERV_API_KEY", "").strip()
     ant = os.getenv("ANTHROPIC_API_KEY", "").strip()
