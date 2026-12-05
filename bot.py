@@ -103,9 +103,9 @@ def kbd(buttons):
 def fmt(text: str) -> str:
     """Header + html.escape: formatters stay plain text, so every dynamic string is escaped here."""
     out = html.escape(text, quote=False)
-    for a, b in (("‹b›", "<b>"), ("‹/b›", "</b>"), ("‹pre›", "<pre>"), ("‹/pre›", "</pre>")):
+    for a, b in (("‹b›", "<b>"), ("‹/b›", "</b>"), ("‹i›", "<i>"), ("‹/i›", "</i>"), ("‹pre›", "<pre>"), ("‹/pre›", "</pre>")):
         out = out.replace(a, b)  # markers come from our own formatters; data is already escaped
-    return HEAD + "\n" + out
+    return out  # no header line: Telegram already titles the chat and notifications "StockGecko"
 
 
 BARS = "▁▂▃▄▅▆▇█"
@@ -427,6 +427,18 @@ async def reply_buy(arg: str, chat: int):
     return _ok("\n".join(lines) + _foot(), rows)
 
 
+async def _real_nudge(chat: int) -> list:
+    """Once, after the first practice trade: point to the real thing if no wallet is linked yet."""
+    try:
+        if await store.get(f"wallet:{chat}"):
+            return []
+        if await store._cmd("SET", f"nudge:real:{chat}", "1", "NX", "EX", 30 * 86400) != "OK":
+            return []
+    except Exception:
+        return []
+    return [[("🔗 Ready for real? Link a wallet", "go:connect")]]
+
+
 def _cash(v: float) -> str:
     """Money for P&L: always cents, sign in front: +$0.04, -$1,234.50."""
     return ("+" if v >= 0 else "-") + f"${abs(v):,.2f}"
@@ -452,7 +464,7 @@ async def reply_practice(arg: str, chat: int):
                        f" = {_fmt_units(r['units'])} {r['ticker']}\nPractice cash left: {usd(r['cash'])}\n"
                        "Filled at the CoinGecko price. No real money moved." + _foot(),
                        [[("🎮 My practice", "go:prac"), (f"🎮 Practice more {r['ticker']}", f"pbuy:{r['ticker']}")],
-                        [("🧠 Research it", f"rsc:{r['ticker']}")]])
+                        [("🧠 Research it", f"rsc:{r['ticker']}")]] + await _real_nudge(chat))
         if toks and toks[0].lower() == "sell" and len(toks) > 1:
             pc = _num(toks[2].rstrip("%")) if len(toks) > 2 else 100
             if not pc or not 0 < pc <= 100:
@@ -487,9 +499,13 @@ async def reply_practice(arg: str, chat: int):
             dot = "🟢" if r["pnl"] >= 0 else "🔴"
             lines.append(f"{head}\n   now ${r['value']:,.2f} · {dot} {_cash(r['pnl'])} ({pct(r['pnl_pct'])})")
     else:
-        lines += ["", f"You start with {usd(paper.START)} of pretend cash. Buy any stock in one tap, at live CoinGecko prices, "
-                      "and see how you'd do. No wallet needed."]
-    kb = [[("🎮 Practice-buy a stock", "pbuy:")]]
+        lines += ["", f"You have {usd(paper.START)} of pretend cash. Pick a first trade: it fills instantly at the live "
+                      "CoinGecko price. No wallet needed."]
+    kb = []
+    if not v["rows"]:
+        starters = await _liquid_tickers(3)
+        kb.append([(f"{t} $100", f"pb:{t}:100") for t in starters])
+    kb.append([("🎮 Practice-buy a stock", "pbuy:")])
     sells = [(f"Sell {r['ticker']}…", f"psq:{r['ticker']}") for r in v["rows"][:6]]
     kb += [sells[i:i + 3] for i in range(0, len(sells), 3)]
     kb.append([("🔁 Reset", "prst"), ("🏠 Menu", "menu:home")])
@@ -870,25 +886,33 @@ async def start_view(chat: int):
             await store.hset(f"user:{chat}", "onboarded", True)
     except Exception:
         logging.warning("user state unavailable", exc_info=True)
-    text = "What do you want to do?"
-    kb = [[("🎮 Try with pretend $1,000", "go:prac")],
-          [("🔎 Research a stock", "go:research"), ("📈 Top movers", "menu:top")],
-          [("🔔 Alerts", "menu:alerts"), ("☀️ Daily brief", "go:sub")],
-          [("💸 Buy (real money)", "go:trade"), ("👛 Portfolio", "menu:portfolio")],
-          [("🧺 Baskets", "menu:baskets"), ("🔗 Wallet", "menu:connect")]]
-    return text, kb
+    return "What do you want to do?", MENU
 
 
-WELCOME = ("Tokenized US stocks on Solana, right here in chat. Ask me anything, like \"how's NVDA?\"\n\n"
-           "🔐 You approve every trade in your own wallet. I never hold keys or funds, "
-           "never ask for your seed phrase, and never message you first except alerts you set.\n\n"
-           "New here? Start with pretend money 👇")
+MENU = [[("🎮 Try with pretend $1,000", "go:prac")],
+        [("📈 Top movers", "menu:top"), ("🔎 Look up a stock", "go:research")],
+        [("💸 Buy for real", "go:trade"), ("🔔 Alerts & brief", "menu:alerts")],
+        [("➕ More", "menu:more")]]
+MORE = [[("👛 Portfolio", "menu:portfolio"), ("🔗 Wallet", "menu:connect")],
+        [("🧺 Baskets", "menu:baskets"), ("🧾 Recent trades", "go:log")],
+        [("❓ Help", "help:more"), ("🏠 Menu", "menu:home")]]
+
+WELCOME = ("‹b›Trade tokenized US stocks from Telegram.‹/b›\n"
+           "Live prices from CoinGecko. Real tokenized NVDA, TSLA, AAPL and more on Solana.\n\n"
+           "‹b›Start in 10 seconds:‹/b› tap 🎮 and buy with $1,000 of ‹i›pretend‹/i› money. No wallet, no risk.\n\n"
+           "Or just type:\n• ‹i›how's NVDA?‹/i›\n• ‹i›top movers this week‹/i›\n• ‹i›buy $10 of TSLA‹/i›\n\n"
+           "🔐 Real buys are approved in your own wallet. I never hold your funds or keys, and never ask for your seed phrase.")
+WELCOME_BACK = "Welcome back 🦎 Ask me anything, like ‹i›how's NVDA?‹/i›, or pick below."
 
 
 async def start_welcome(chat: int):
-    """/start: banner caption + menu. Buttons open new messages, since a photo message can't become text."""
-    text, kb = await start_view(chat)
-    return WELCOME, kb
+    """/start: banner caption + menu. Returning users get a one-liner."""
+    try:
+        back = bool((await store.hgetall(f"user:{chat}")).get("onboarded"))
+    except Exception:
+        back = False
+    _, kb = await start_view(chat)
+    return (WELCOME_BACK if back else WELCOME), kb
 
 
 async def picker(title: str, pre: str, tail: str = ""):
@@ -906,6 +930,8 @@ async def route(data: str, chat: int):
         return PRIVATE_MSG, _private_btn()
     if data == "menu:home":
         return await start_view(chat)
+    if data == "menu:more":
+        return "More:", MORE
     if data == "help:more":
         return HELP_MORE, []
     if data in TEXTS and data != "menu:portfolio":
@@ -1202,8 +1228,8 @@ def build_dispatcher():
             except Exception:
                 logging.exception("send failed (len=%s)", len(text or ""))
                 try:  # formatting problem: send the same words as plain text
-                    plain = re.sub(r"‹/?(b|pre)›", "", text)
-                    await m.answer("🦎 StockGecko\n" + plain, reply_markup=kb, parse_mode=None, link_preview_options=nopreview)
+                    plain = re.sub(r"‹/?(b|i|pre)›", "", text)
+                    await m.answer(plain, reply_markup=kb, parse_mode=None, link_preview_options=nopreview)
                 except Exception:
                     await m.answer(fmt(ERR), link_preview_options=nopreview)
         if photo:
