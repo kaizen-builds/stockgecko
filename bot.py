@@ -37,7 +37,7 @@ HELP_CORE = (
 )
 HELP_MORE = (HELP_CORE + "\n/portfolio — your linked wallet (or paste any address)"
              "\n/watch TICKER [PCT] — alert on a 24h move"
-             "\n/target TICKER LEVEL above|below — one-shot price alert"
+             "\n/target TICKER above|below LEVEL — one-shot price alert"
              "\n/alerts — list or remove · /stop — stop all"
              "\n/subscribe — daily brief · /connect — link wallet · /log — trades"
              "\n\nYou always sign in your own wallet. This desk never holds funds or signs for you."
@@ -297,9 +297,13 @@ async def reply_basket(arg: str = ""):
             return _ok(ideas.get("error") or "Could not build a default basket. Try /basket NVDA AAPL TSLA 100")
         toks = [i["ticker"] for i in ideas["ideas"]]
         default = True
+    if amount is not None and amount <= 0:
+        return _ok("Pick an amount above $0, e.g. /basket NVDA TSLA AAPL 30")
+    dupes = sorted({x.upper() for x in toks if [y.upper() for y in toks].count(x.upper()) > 1})
     b = await tools.build_basket(toks, None, amount)
     if "error" in b:
-        return _ok(b["error"])
+        return _ok("I don't know any of those stocks. Try /basket NVDA TSLA AAPL 30" if b["error"] == "no known stocks in basket"
+                   else b["error"])
     lines = ["Default basket — top 3 liquid 7d ideas, equal weight:" if default
              else "Basket (equal weight):"]
     for l in b["legs"]:
@@ -311,6 +315,10 @@ async def reply_basket(arg: str = ""):
     lines.append(f"Blended: 24h {pct(bl['24h'])}, 7d {pct(bl['7d'])}, 30d {pct(bl['30d'])}")
     if b["not_found"]:
         lines.append("Not found: " + ", ".join(b["not_found"]))
+    if dupes:
+        lines.append("Listed twice, counted once: " + ", ".join(dupes))
+    if amount and amount > 1000:
+        lines.append(f"Heads up: {usd(amount)} is a plan only. Real buys are capped at $250 per order and $1,000 per day.")
     text = "\n".join(lines)
     if default:
         text += "\n" + HINT_BASKET
@@ -517,9 +525,9 @@ async def reply_portfolio(arg: str = ""):
         return _ok(r["error"] + (f"\n{usage}" if usage else ""))
     holdings = r.get("holdings") or []
     if not holdings:
-        lines = ["No tokenized stocks in this wallet.",
-                 "Balances: Solana mainnet. Values: CoinGecko."]
-        return _ok("\n".join(lines) + _foot())
+        lines = [f"No tokenized stocks in wallet {addr[:4]}…{addr[-4:]} yet.",
+                 "Try one with pretend money first, or buy a stock."]
+        return _ok("\n".join(lines) + _foot(), [[("🎮 Practice $1,000", "go:prac"), ("💸 Buy", "go:trade")]])
     lines = ["Portfolio — balances from Solana, values from CoinGecko:"]
     shown = holdings[:15]
     for h in shown:
@@ -594,7 +602,7 @@ async def reply_target(arg: str, chat: int):
     toks = [x for x in toks if x not in ("above", "below", ">", "<")]
     lvl = _num(toks[1].lstrip("$")) if len(toks) > 1 else None
     if not toks or not lvl or lvl <= 0:
-        return _ok("Usage: /target TICKER LEVEL above|below, e.g. /target TSLA 250 above")
+        return _ok("Usage: /target TICKER above|below LEVEL, e.g. /target TSLA above 450 or /target TSLA below 380")
     s = await tools.lookup_stock(toks[0])
     if "error" in s:
         return _ok(s["error"])
@@ -638,7 +646,7 @@ async def reply_unwatch(arg: str, chat: int):
         await alerts.remove(chat, t)
     except Exception:
         return _ok(NO_STORE)
-    return _ok(f"Removed {t} from your alerts.")
+    return _ok(f"Removed every alert on {t} (move watch and price target).", [[("📋 My alerts", "menu:alerts")]])
 
 
 async def reply_stop(arg: str, chat: int):
@@ -658,11 +666,22 @@ TZ_ASK = "☀️ Daily brief. Where are you? I'll send it at your local time."
 
 
 async def reply_subscribe(arg: str, chat: int):
-    h = _num(arg.split()[0].split(":")[0]) if arg.split() else 8
+    h = _num(arg.split()[0].split(":")[0]) if arg.split() else None
+    try:
+        tz = (await store.hgetall(f"user:{chat}")).get("tz")
+        if h is None and not arg.split():
+            cur = (await store.hgetall("sub:daily")).get(str(chat))
+            if cur and tz is not None:
+                local = (cur["m"] + int(tz)) % 1440 // 60
+                return _ok(f"☀️ You already get the daily brief at {local:02d}:00 your time. Pick a new time, or turn it off.",
+                           HOURS + [[("🌍 Change timezone", "go:tz"), ("🔕 Turn off", "unsub:daily")]])
+            h = 8
+    except Exception:
+        logging.exception("subscribe lookup failed")
+        return _ok(NO_STORE)
     if h is None or h != int(h) or not 0 <= h <= 23:
         return _ok("Pick a time below.", HOURS)
     try:
-        tz = (await store.hgetall(f"user:{chat}")).get("tz")
         if tz is None:
             return _ok(TZ_ASK, TZ_PICK)
         await store.hset("sub:daily", str(chat), {"m": (int(h) * 60 - int(tz)) % 1440})  # stored in UTC
@@ -869,7 +888,8 @@ async def route(data: str, chat: int):
             return f"🔕 {rest} muted for 6h.", NAV
         elif k in ("unw", "unt") and rest:
             await alerts.remove(chat, rest, ("watch",) if k == "unw" else ("target",))
-            return f"Removed {rest}.", NAV
+            return (f"Removed the {'move watch' if k == 'unw' else 'price target'} on {rest}.",
+                    [[("📋 My alerts", "menu:alerts")]] + NAV)
         elif k == "cmp" and rest.startswith("top:"):
             tp = await tools.top_stocks(rest[4:], 2, "gainers")
             if "error" in tp or len(tp.get("stocks", [])) < 2:
@@ -890,7 +910,7 @@ async def route(data: str, chat: int):
             t, _, a = rest.partition(":")
             ok = await alerts.set_target_buy(chat, t, float(a))
             return (f"✅ When {t} hits your target I'll prepare a ${float(a):g} buy. You still confirm and approve it in your wallet."
-                    if ok else "Set a target first: /target " + t + " LEVEL above|below"), [[("📋 My alerts", "menu:alerts")]]
+                    if ok else "Set a target first: /target " + t + " above LEVEL"), [[("📋 My alerts", "menu:alerts")]]
         elif k == "amt" and rest:
             await store.set(f"amt:{chat}", rest, ttl=600)
             return f"How much USD of {rest}? Send a number, like 15.", [[("✖ Cancel", "menu:home")]]
@@ -952,6 +972,15 @@ async def fast_route(text: str):
     m = re.match(r"^(?:watch|follow)\s+\$?([a-z]{1,6})(?:\s+-?(\d+(?:\.\d+)?)%?)?$", t)
     if m and await coingecko.find(m.group(1)):
         return "watch", f"{m.group(1).upper()} {m.group(2) or ''}".strip()
+    m = re.match(r"^basket\s+(.+)$", t)
+    if m:
+        return "basket", m.group(1)
+    words = t.replace(",", " ").split()
+    if len(words) >= 2:  # "nvda tsla aapl 30" -> a basket
+        known = {u["ticker"].upper() for u in await coingecko.universe()}
+        names = words[:-1] if _num(words[-1].lstrip("$")) is not None else words
+        if len(names) >= 2 and all(w.lstrip("$").upper() in known for w in names):
+            return "basket", " ".join(words)
     m = re.match(r"^(?:practice|paper)(?: (buy|sell))? ?\$?([a-z0-9.]{0,12}) ?\$?(\d+(?:\.\d+)?)?$", t)
     if m:
         return "practice", " ".join(x for x in m.groups() if x)
@@ -1152,8 +1181,12 @@ def build_dispatcher():
 
     @dp.message()
     async def _text(m: Message):
-        if not m.text or m.text.startswith("/"):
-            logging.info("text handler skip: %r", (m.text or "")[:80])
+        if not m.text:
+            return
+        if m.text.startswith("/"):
+            cmd = m.text.split()[0].split("@")[0]
+            await m.answer(fmt(f"I don't know {cmd}. Send /help to see what I can do, or just ask in plain words."),
+                           reply_markup=kbd([[("❓ Help", "help:more"), ("🏠 Menu", "menu:home")]]))
             return
         asyncio.ensure_future(typing(m))
         (text, buttons, photo), ph = await slow(m, handle_plain_text(m.from_user.id, m.text))

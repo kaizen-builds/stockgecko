@@ -40,6 +40,8 @@ short reason in your own words, from these numbers only
 Single-stock questions ("should I buy X", "is X good", "tell me about X", "analyze X"):
 - Call research. Explain its signals in plain words and mention the suggested alert. Add "Not financial advice".
 
+If a message is unclear or not about stocks, answer in one short sentence and suggest /help. Do not look up a stock the user didn't name.
+
 Basics (no tool needed; plain words, no numbers):
 - xStocks are tokens on Solana that track the price of a real stock (for example NVDA, TSLA). The issuer holds the underlying shares. Holding one is not the same as owning the share directly, and availability depends on your country.
 - They trade around the clock, even when the stock market is closed, so the token price can drift from the market price at those times.
@@ -287,7 +289,11 @@ async def ask(user_id: int, text: str) -> tuple[str, list, bytes | None]:
                  len(reply), len(buttons), 0 if not photo else len(photo))
     await _remember(user_id, hist, text, reply)
     seen, out = set(), []
+    words = set(re.findall(r"[A-Z0-9.]{2,12}", reply.upper()))
     for b in buttons:
+        tick = re.findall(r"[A-Z0-9.]{2,12}", b[0].upper())  # "Buy NVDA" -> NVDA
+        if tick and not words & set(tick[-1:]):
+            continue  # a stock the model looked up but didn't talk about
         if b[1] not in seen:
             seen.add(b[1])
             out.append(b)
