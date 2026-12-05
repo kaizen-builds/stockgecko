@@ -24,6 +24,9 @@ async def reset(chat: int) -> None:
 
 
 async def _price(symbol: str):
+    age = coingecko.snapshot_age()
+    if age is None or age > 600:
+        return None, "My prices aren't fresh right now, so practice fills are paused. Try again in a minute."
     s = await coingecko.exact(symbol)
     if not s or s.get("price_usd") is None:
         return None, f"I don't have a live price for {symbol.upper()} right now."

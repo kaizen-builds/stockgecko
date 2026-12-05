@@ -24,9 +24,27 @@ async def check(chat: int, usd: float) -> str | None:
     return None
 
 
-async def reserve(chat: int, usd: float) -> str | None:
+async def _sweep(chat: int) -> None:
+    """Give back limit held by orders that expired without being signed."""
+    for oid, v in (await store.hgetall(f"resv:{chat}")).items():
+        if await store.get(f"order:{oid}") is None:
+            await store.hdel(f"resv:{chat}", oid)
+            if (v or {}).get("day") == _day():
+                await release(chat, v["usd"])
+
+
+async def settle(chat: int, oid: str) -> None:
+    """The order reached Solana (or failed and was released): stop tracking it."""
+    await store.hdel(f"resv:{chat}", oid)
+
+
+async def reserve(chat: int, usd: float, oid: str | None = None) -> str | None:
     """Atomically count this order against today's limit. None if it fits, else the reason.
     Two taps at once can't both squeeze under the limit."""
+    try:
+        await _sweep(chat)
+    except Exception:
+        pass
     p = await store.get(f"policy:{chat}") or {}
     md = p.get("max_day", MAX_DAY)
     k = f"trades:{chat}:{_day()}"
@@ -34,6 +52,8 @@ async def reserve(chat: int, usd: float) -> str | None:
     if total > md + 1e-9:
         await store.incrbyfloat(k, -usd)
         return f"That would pass your ${md:,.0f} daily limit (${total - usd:,.0f} used today)."
+    if oid:
+        await store.hset(f"resv:{chat}", oid, {"usd": usd, "day": _day()})
     return None
 
 

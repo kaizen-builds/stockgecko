@@ -44,7 +44,15 @@ async def _handle(data: dict) -> None:
     bot, dp = stockbot.build_dispatcher()
     try:
         update = Update.model_validate(data)
-        logging.info("webhook update id=%s", getattr(update, "update_id", None))
+        uid = getattr(update, "update_id", None)
+        logging.info("webhook update id=%s", uid)
+        try:  # Telegram retries deliveries: handle each update once, so a retry can't buy twice
+            import store
+            if uid is not None and await store._cmd("SET", f"upd:{uid}", "1", "NX", "EX", 86400) != "OK":
+                logging.info("duplicate update %s skipped", uid)
+                return
+        except Exception:
+            logging.warning("update dedupe unavailable", exc_info=True)
         await dp.feed_update(bot, update)
     finally:
         await bot.session.close()

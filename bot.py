@@ -152,8 +152,24 @@ def big(v) -> str:
     return f"${v:,.2f}"
 
 
+def _stale_prices() -> str | None:
+    """Money paths refuse to price off old data. None when fresh enough (10 minutes)."""
+    age = coingecko.snapshot_age()
+    if age is None or age > 600:
+        return "⏳ My prices aren't fresh right now, so I won't prepare a buy. Try again in a minute."
+    return None
+
+
+def _amounts(text: str) -> str:
+    """'1,000' -> '1000' and '12,5' -> '12.5' before splitting on commas."""
+    text = re.sub(r"(?<=\d),(?=\d{3}\b)", "", text)
+    return re.sub(r"(?<=\d),(?=\d{1,2}\b)", ".", text)
+
+
 def _num(tok: str):
-    """A real, finite number or None: 'nan', 'inf' and '1e999' are not amounts."""
+    """A real, finite number or None: 'nan', 'inf', '1e3' and '0x10' are not amounts."""
+    if not isinstance(tok, str) or re.search(r"[^0-9.+-]", tok):
+        return None
     try:
         v = float(tok)
     except (TypeError, ValueError):
@@ -364,7 +380,7 @@ async def reply_trade(arg: str = ""):
 
 
 async def reply_buy(arg: str, chat: int):
-    toks = arg.replace(",", " ").split()
+    toks = _amounts(arg).replace(",", " ").split()
     if not toks:
         title, kb = await picker("Pick a stock to buy.", "buy", ":10")
         return _ok(title, kb)
@@ -383,6 +399,8 @@ async def reply_buy(arg: str, chat: int):
         return _ok(f"I only buy by exact ticker, and {toks[0].upper()} isn't one." + (f" Did you mean {sug}?" if sug else ""),
                    [[(f"💸 Buy {sug}", f"buy:{sug}:{amt:g}")]] if sug else None)
     t = s["ticker"]
+    if (stale := _stale_prices()):
+        return _ok(stale)
     if (s.get("volume_24h_usd") or 0) < tools.VOL_FLOOR:
         return _ok(f"{t} has too little trading right now to price safely, so I won't prepare a buy.")
     q = await tools.trade_link(t, amt)
@@ -500,7 +518,7 @@ async def reply_log(arg: str, chat: int):
 
 async def reply_confirm(rest: str, chat: int):
     try:
-        async with store.lock(f"lock:cfm:{chat}", ttl=20, wait=0.5):
+        async with store.lock(f"lock:cfm:{chat}", ttl=60, wait=0.5):
             return await _confirm(rest, chat)
     except store.Busy:
         return _ok("⏳ Already preparing your order. One moment.")
@@ -512,6 +530,8 @@ async def _confirm(rest: str, chat: int):
     w = await store.get(f"wallet:{chat}")
     if not amt or not w or not await coingecko.exact(t):
         return None
+    if (stale := _stale_prices()):
+        return _ok(stale, [[("🔄 Try again", f"cfm:{t}:{amt:g}")]])
     why = await policy.check(chat, amt)  # always before any order or link
     if why:
         return _ok("🛑 " + why, [[("🏠 Menu", "menu:home")]])
@@ -536,10 +556,10 @@ async def _confirm(rest: str, chat: int):
         short = None
     if short:
         return _ok("💳 " + short, [[("🔄 Check again", f"cfm:{t}:{amt:g}")], [("🏠 Menu", "menu:home")]])
-    why = await policy.reserve(chat, amt)  # atomic: double taps can't pass the daily limit
+    oid = secrets.token_urlsafe(8)
+    why = await policy.reserve(chat, amt, oid)  # atomic: double taps can't pass the daily limit
     if why:
         return _ok("🛑 " + why, [[("🏠 Menu", "menu:home")]])
-    oid = secrets.token_urlsafe(8)
     try:
         await store.set(f"order:{oid}", order, ttl=600)
     except Exception:
@@ -1217,6 +1237,7 @@ def build_dispatcher():
             logging.warning("callback answer failed", exc_info=True)
         msg = q.message
         chat = msg.chat.id if msg else q.from_user.id
+        out = None
         try:
             data = q.data or ""
             new = data.endswith(":n")  # ":n" = open as a new message so the list stays on screen
@@ -1224,7 +1245,10 @@ def build_dispatcher():
             photo = bool(getattr(msg, "photo", None))
             done, _ = await asyncio.wait({task}, timeout=1.0)
             if not done and not new and hasattr(msg, "edit_text"):
-                await (msg.edit_caption(caption=fmt(PH)) if photo else msg.edit_text(fmt(PH)))
+                try:  # placeholder only; an old message that can't be edited must not abort the action
+                    await (msg.edit_caption(caption=fmt(PH)) if photo else msg.edit_text(fmt(PH)))
+                except TelegramBadRequest:
+                    pass
             out = await task
             if out is None or not hasattr(msg, "edit_text"):
                 raise LookupError(q.data)
@@ -1238,7 +1262,11 @@ def build_dispatcher():
         except TelegramBadRequest as e:
             if "message is not modified" not in str(e):
                 logging.warning("callback edit failed: %s", e)
-                await q.bot.send_message(chat, fmt(EXPIRED))
+                done_out = out
+                if done_out:  # the action already ran (e.g. a very old message): show its result, don't say "expired"
+                    await q.bot.send_message(chat, fmt(done_out[0]), reply_markup=kbd(done_out[1]), link_preview_options=nopreview)
+                else:
+                    await q.bot.send_message(chat, fmt(EXPIRED))
         except Exception:
             logging.info("stale or failed callback %r", q.data, exc_info=True)
             await q.bot.send_message(chat, fmt(EXPIRED))

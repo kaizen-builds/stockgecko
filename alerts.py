@@ -167,8 +167,56 @@ async def _brief_job(bot, sb, uni: list) -> str:
     return f"brief: subs={len(subs)} sent={sent}"
 
 
+async def recheck_pending(bot) -> int:
+    """Swaps that were sent but not confirmed in time: record them once Solana settles. No LLM."""
+    import policy
+    import tools
+    items = await store.lrange("pendsig")
+    if not items:
+        return 0
+    await store.delete("pendsig")
+    keep, done = [], 0
+    for it in items:
+        try:
+            st = (((await tools._rpc("getSignatureStatuses", [[it["sig"]], {"searchTransactionHistory": True}])) or {})
+                  .get("value") or [None])[0]
+        except Exception:
+            st = None
+        scan = [[("🔎 View on Solscan", f"https://solscan.io/tx/{it['sig']}")]]
+        if st and st.get("err"):
+            await policy.release(it["chat"], it["usd"])
+            await _send(bot, it["chat"], f"❌ Your {it['ticker']} swap failed on Solana. No stock was bought.", scan)
+            done += 1
+        elif st and st.get("confirmationStatus") in ("confirmed", "finalized"):
+            await store.lpush(f"log:{it['chat']}", {"ts": it["ts"], "ticker": it["ticker"], "usd": it["usd"], "sig": it["sig"]}, keep=50)
+            await _send(bot, it["chat"], f"✅ Your ${it['usd']:,.2f} {it['ticker']} buy is confirmed on Solana.", scan)
+            done += 1
+        elif time.time() - it["ts"] < 3600:
+            keep.append(it)
+        else:
+            await _send(bot, it["chat"], f"⚠️ Your {it['ticker']} swap never showed up on Solana after an hour, "
+                                         "so it most likely didn't go through. Check Solscan.", scan)
+            done += 1
+    for it in keep:
+        await store.lpush("pendsig", it, keep=500)
+    return done
+
+
+async def _send(bot, chat: int, text: str, kb) -> None:
+    import bot as sb
+    try:
+        await bot.send_message(chat, sb.fmt(text), reply_markup=sb.kbd(kb))
+    except Exception:
+        logging.warning("pending notice failed for %s", chat, exc_info=True)
+
+
 async def run_job(job: str, bot) -> str:
     import bot as sb  # lazy: bot.py imports this module
+    if job == "watch":
+        try:
+            await recheck_pending(bot)
+        except Exception:
+            logging.exception("pending recheck failed")
     uni = await cg.universe()
     age = cg.snapshot_age()
     if age is None or age > 600:

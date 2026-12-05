@@ -170,6 +170,7 @@ async def _done(oid: str, sig: str) -> dict:
         raise Refused("This order was already recorded.")
     state = await _onchain(sig, o["wallet"])
     scan = [("🔎 View on Solscan", f"https://solscan.io/tx/{sig}")]
+    await policy.settle(o["chat"], oid)
     if state == "ok":
         await store.lpush(f"log:{o['chat']}", {"ts": int(time.time()), "ticker": o["ticker"], "usd": o["usd"], "sig": sig}, keep=50)
         await store.delete(f"order:{oid}")
@@ -178,10 +179,12 @@ async def _done(oid: str, sig: str) -> dict:
         await store.delete(f"done:{oid}")
         await policy.release(o["chat"], o["usd"])
         text, kb = f"❌ The {o['ticker']} swap didn't go through on Solana. No stock was bought. Try again from the bot.", [scan]
-    else:
+    else:  # re-checked by the 5-minute cron until it lands or fails (see alerts.recheck_pending)
         await store.delete(f"order:{oid}")
-        text, kb = (f"⏳ Your {o['ticker']} swap was sent but isn't confirmed yet. "
-                    "Check Solscan in a minute before trying again."), [scan, [("🧾 Recent trades", "go:log")]]
+        await store.lpush("pendsig", {"sig": sig, "chat": o["chat"], "wallet": o["wallet"], "ticker": o["ticker"],
+                                      "usd": o["usd"], "ts": int(time.time())}, keep=500)
+        text, kb = (f"⏳ Your {o['ticker']} swap was sent but isn't confirmed yet. I'll message you when it lands. "
+                    "Don't buy again until then."), [scan, [("🧾 Recent trades", "go:log")]]
     bot, _ = stockbot.build_dispatcher()
     try:
         await bot.send_message(o["chat"], stockbot.fmt(text), reply_markup=stockbot.kbd(kb))
