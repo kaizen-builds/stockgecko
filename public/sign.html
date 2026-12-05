@@ -28,12 +28,13 @@ const links = [["Open in Phantom", `https://phantom.app/ul/browse/${here}?ref=${
   ["Open in Backpack", `https://backpack.app/ul/v1/browse/${here}?ref=${ref}`], ["Open in Trust Wallet", `https://link.trustwallet.com/open_url?coin_id=501&url=${here}`]];
 const post = async (body) => { const r = await fetch("/api/order", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ o, ...body }) }); const j = await r.json(); if (!r.ok) throw new Error(j.error || "failed"); return j; };
 async function approve(p, S) {
+  let sig = null;
   try {
     say("Approve in your wallet…");
     const r = await p.connect(), pub = (r && r.publicKey ? r.publicKey : p.publicKey).toString();
     const { tx } = await post({ pubkey: pub });
     const t = solanaWeb3.VersionedTransaction.deserialize(Uint8Array.from(atob(tx), (c) => c.charCodeAt(0)));
-    const res = await p.signAndSendTransaction(t), sig = res.signature || res;
+    const res = await p.signAndSendTransaction(t); sig = res.signature || res;
     $("w").innerHTML = ""; say("Sent. Checking it on Solana…");
     const d = await post({ signature: String(sig) });
     $("w").innerHTML = '<a class="b" href="https://t.me/Stockgecko_bot">↩︎ Back to Telegram</a>';
@@ -41,7 +42,17 @@ async function approve(p, S) {
     say(d.state === "ok" ? "✅ Bought and confirmed on Solana. Go back to Telegram."
       : d.state === "failed" ? "❌ The swap didn't go through. No stock was bought. Go back to Telegram."
       : "⏳ Sent, not confirmed yet. Telegram has a Solscan link to check.");
-  } catch (e) { say("Not sent: " + (e.message || "cancelled") + ". Tap to try again."); }
+  } catch (e) {
+    const m = (e.message || "").toLowerCase();
+    if (sig) {  // the wallet already sent it: never say "not sent" here
+      $("w").innerHTML = `<a class="b" href="https://solscan.io/tx/${sig}">🔎 Check on Solscan</a><a class="b" href="https://t.me/Stockgecko_bot">↩︎ Back to Telegram</a>`;
+      say("⏳ Sent, but I couldn't confirm it yet. Check Solscan, and don't buy again until it shows.");
+    } else if (m.includes("blockhash") || m.includes("expired")) {
+      say("That took a bit long and the price quote expired. Tap Approve again for a fresh one.");
+    } else {
+      say("Not sent: " + (e.message || "cancelled") + ". Tap to try again.");
+    }
+  }
 }
 (async () => {
   if (!o) return say("This link is missing its order. Tap Buy in the bot again.");
@@ -51,6 +62,7 @@ async function approve(p, S) {
   const warn = Math.abs(S.gap_pct) > 2 ? `<p class="warn">⚠️ Jupiter's price is ${S.gap_pct.toFixed(1)}% away from CoinGecko's. Check before you approve.</p>` : "";
   $("sum").innerHTML = `<div class="big">${usd(S.usd)} → ${S.ticker}</div>
   <div class="row"><span>You get about</span><span>${S.units.toPrecision(4)} ${S.ticker}</span></div>
+  <div class="row"><span>At least (${S.slippage_pct}% max slippage)</span><span>${S.min_units.toPrecision(4)} ${S.ticker}</span></div>
   <div class="row"><span>Jupiter quote</span><span>${usd(S.jupiter_price)}</span></div>
   <div class="row"><span>CoinGecko price</span><span>${usd(S.cg_price)}</span></div>
   <div class="row"><span>Network fee (max)</span><span>${fee(S.net_sol, S)}</span></div>${S.rent_sol ? `<div class="row"><span>New token account (refundable)</span><span>${fee(S.rent_sol, S)}</span></div>` : ""}

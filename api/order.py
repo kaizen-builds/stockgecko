@@ -36,8 +36,9 @@ async def _order(oid: str) -> dict:
 
 async def _quote(c, o: dict) -> dict:
     import tools
-    r = await c.get(tools.JUPITER_QUOTE, params={"inputMint": tools.USDC_MINT, "outputMint": o["mint"],
-                                                  "amount": int(round(o["usd"] * 1_000_000)), "slippageBps": 50})
+    r = await c.get(tools.JUPITER_QUOTE, headers=tools.JUP_HEADERS,
+                    params={"inputMint": tools.USDC_MINT, "outputMint": o["mint"],
+                            "amount": int(round(o["usd"] * 1_000_000)), "slippageBps": tools.SLIPPAGE_BPS})
     r.raise_for_status()
     return r.json()
 
@@ -48,7 +49,9 @@ def _summary(o: dict, q: dict) -> dict:
         raise Refused("No quote right now. Try again in a minute.")
     price = o["usd"] / units
     gap = (price - o["price_usd"]) / o["price_usd"] * 100
-    return {"ticker": o["ticker"], "usd": o["usd"], "wallet": o["wallet"], "units": units, "jupiter_price": price,
+    min_units = int(q.get("otherAmountThreshold") or q["outAmount"]) / 10 ** o["decimals"]
+    return {"ticker": o["ticker"], "usd": o["usd"], "wallet": o["wallet"], "units": units, "min_units": min_units,
+            "slippage_pct": int(q.get("slippageBps") or 0) / 100, "jupiter_price": price,
             "cg_price": o["price_usd"], "gap_pct": gap, "impact_pct": float(q.get("priceImpactPct") or 0) * 100}
 
 
@@ -117,7 +120,7 @@ async def _build(oid: str, pubkey: str) -> dict:
         q = await _quote(c, o)
         if abs(_summary(o, q)["gap_pct"]) > GAP_BLOCK:
             raise Refused("Jupiter's price is too far from CoinGecko's right now. Try again later.")
-        r = await c.post(tools.JUPITER_QUOTE.replace("/quote", "/swap"),
+        r = await c.post(tools.JUPITER_QUOTE.replace("/quote", "/swap"), headers=tools.JUP_HEADERS,
                          json={"quoteResponse": q, "userPublicKey": o["wallet"], "dynamicComputeUnitLimit": True,
                                "prioritizationFeeLamports": {"priorityLevelWithMaxLamports": {"maxLamports": 100000, "priorityLevel": "medium"}}})  # cap 0.0001 SOL
         r.raise_for_status()

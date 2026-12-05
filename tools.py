@@ -11,7 +11,12 @@ import coingecko as cg
 
 USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
 SOURCE = "Data: CoinGecko"
-JUPITER_QUOTE = "https://lite-api.jup.ag/swap/v1/quote"
+# Jupiter: api.jup.ag with a free key from portal.jup.ag (JUPITER_API_KEY); the old keyless lite-api is being retired.
+JUP_KEY = os.getenv("JUPITER_API_KEY", "").strip()
+JUP_BASE = "https://api.jup.ag" if JUP_KEY else "https://lite-api.jup.ag"
+JUP_HEADERS = {"x-api-key": JUP_KEY} if JUP_KEY else {}
+JUPITER_QUOTE = f"{JUP_BASE}/swap/v1/quote"
+SLIPPAGE_BPS = 150  # 1.5%: 0.5% failed often on these thin tokens; the sign page shows the guaranteed minimum
 GAP_WARN_PCT = 2.0
 SPECIFIC_PP = 2.0  # |stock - universe avg| >= 2 percentage points => stock-specific
 PERIOD_KEY = {"24h": "change_24h_pct", "7d": "change_7d_pct", "30d": "change_30d_pct"}
@@ -66,9 +71,9 @@ async def _jupiter_gap(mint: str, decimals: int | None, amount_usd: float, cg_pr
         return {"error": "token decimals unavailable"}
     try:
         async with httpx.AsyncClient(timeout=15) as c:
-            r = await c.get(JUPITER_QUOTE, params={
+            r = await c.get(JUPITER_QUOTE, headers=JUP_HEADERS, params={
                 "inputMint": USDC_MINT, "outputMint": mint,
-                "amount": int(round(amount_usd * 1_000_000)), "slippageBps": 50,
+                "amount": int(round(amount_usd * 1_000_000)), "slippageBps": SLIPPAGE_BPS,
             })
             r.raise_for_status()
             q = r.json()
@@ -96,7 +101,7 @@ async def _chain_decimals(mint: str) -> int | None:
         logging.warning("getTokenSupply failed for %s", mint, exc_info=True)
     try:
         async with httpx.AsyncClient(timeout=10) as c:
-            r = await c.get("https://lite-api.jup.ag/tokens/v2/search", params={"query": mint})
+            r = await c.get(f"{JUP_BASE}/tokens/v2/search", headers=JUP_HEADERS, params={"query": mint})
             r.raise_for_status()
             for row in r.json():
                 if row.get("id") == mint and row.get("decimals") is not None:

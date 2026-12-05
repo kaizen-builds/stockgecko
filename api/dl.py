@@ -58,14 +58,14 @@ async def _connected(q: dict) -> str:
     if not c or w not in deeplink.WALLETS or "dsec" not in c:
         return _page("Link expired", "Tap Wallet in the bot to get a fresh link.")
     if q.get("errorCode"):
-        return _page("Not linked", "You cancelled in your wallet. Nothing changed.")
+        return _page("Not linked", "You cancelled in your wallet. Nothing changed.", go=None)
     wpub = q.get(deeplink.WALLETS[w][1], "")
     try:
         d = deeplink.decrypt(c["dsec"], wpub, q.get("nonce", ""), q.get("data", ""))
         pub, sess = d["public_key"], d["session"]
     except Exception:
         logging.warning("connect decrypt failed", exc_info=True)
-        return _page("Couldn't link", "The wallet's reply didn't check out. Tap Wallet in the bot to try again.")
+        return _page("Couldn't link", "The wallet's reply didn't check out. Tap Wallet in the bot to try again.", go=None)
     await store.set(f"wallet:{c['chat']}", {"pubkey": pub, "ts": int(time.time()),
                                             "dl": {"w": w, "dpub": c["dpub"], "dsec": c["dsec"], "wpub": wpub, "session": sess}})
     await store.delete(f"conn:{t}")  # one use
@@ -89,7 +89,7 @@ async def _start_sign(q: dict) -> str:
                          go=None, button=("Continue on the web", f"{deeplink.app_url()}/sign.html?o={oid}"))
         tx = (await order._build(oid, o["wallet"]))["tx"]
     except order.Refused as e:
-        return _page("Can't prepare this buy", str(e))
+        return _page("Can't prepare this buy", str(e), go=None)
     url = deeplink.sign_url(link, oid, tx)
     name = deeplink.WALLETS[link["w"]][2]
     return _page(f"Opening {name}…", f"Check the numbers and approve ${o['usd']:,.2f} of {o['ticker']} in your wallet.",
@@ -105,7 +105,7 @@ async def _signed(q: dict) -> str:
     try:
         o = await order._order(oid)
     except order.Refused as e:
-        return _page("Order expired", str(e))
+        return _page("Order expired", str(e), go=None)
     if q.get("errorCode"):
         await _tell(o["chat"], f"✖ You cancelled the {o['ticker']} buy in your wallet. Nothing was sent.")
         return _page("Cancelled", "Nothing was sent. Taking you back to Telegram…")
@@ -114,15 +114,17 @@ async def _signed(q: dict) -> str:
         signed = deeplink.b58decode(deeplink.decrypt(link["dsec"], link["wpub"], q.get("nonce", ""), q.get("data", ""))["transaction"])
     except Exception:
         logging.warning("sign decrypt failed", exc_info=True)
-        return _page("Couldn't read the wallet's reply", "Nothing was sent. Try the buy again from the bot.")
+        return _page("Couldn't read the wallet's reply", "Nothing was sent. Try the buy again from the bot.", go=None)
     try:
         sig = await tools._rpc("sendTransaction", [base64.b64encode(signed).decode(),
                                                    {"encoding": "base64", "maxRetries": 3, "preflightCommitment": "confirmed"}])
-    except Exception:
-        logging.warning("broadcast failed", exc_info=True)
-        await _tell(o["chat"], f"❌ Solana rejected the {o['ticker']} swap before it ran. No stock was bought. "
-                               "Prices may have moved: try again from the bot.")
-        return _page("Not sent", "Solana rejected the swap. Nothing was bought. Taking you back to Telegram…")
+    except Exception as e:
+        logging.warning("broadcast failed: %s", type(e).__name__)
+        slow = "blockhash" in str(e).lower()
+        why = ("The approval took over a minute, so the price quote expired." if slow
+               else "Solana rejected the swap before it ran, usually because the price moved past your limit.")
+        await _tell(o["chat"], f"❌ {why} No stock was bought.", [[(f"🔁 Try again", f"{deeplink.app_url()}/api/dl?k=s&o={oid}")]])
+        return _page("Not sent", f"{why} Nothing was bought. Tap Try again in Telegram.", go=None)
     r = await order._done(oid, str(sig))  # confirms on Solana and messages the user in Telegram
     title = {"ok": "Bought ✅", "failed": "Didn't go through"}.get(r.get("state"), "Sent ⏳")
     return _page(title, "Taking you back to Telegram. The bot has the details.")
@@ -146,4 +148,4 @@ class handler(BaseHTTPRequestHandler):
             self._html(asyncio.run(fn(q)))
         except Exception:
             logging.exception("deeplink %s failed", q.get("k"))
-            self._html(_page("Something went wrong", "Nothing was sent. Try again from the bot."))
+            self._html(_page("Something went wrong", "Nothing was sent. Try again from the bot.", go=None))
