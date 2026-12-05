@@ -1071,9 +1071,14 @@ async def set_commands(bot) -> None:
     from aiogram.types import BotCommand
     await bot.set_my_commands([BotCommand(command=c, description=d) for c, d in BOT_COMMANDS])
     try:
-        await bot.set_my_short_description("Tokenized stock research, alerts and one-tap buys on Solana. Data: CoinGecko.")
-        await bot.set_my_description("🦎 StockGecko: research tokenized stocks, get alerts and a daily brief, and buy in a few taps. "
-                                     "You sign in your own wallet; the bot never holds funds. Prices from the CoinGecko API.")
+        await bot.set_my_short_description("Trade tokenized US stocks on Solana from Telegram. Practice free with pretend $1,000. "
+                                           "Prices: CoinGecko.")
+        await bot.set_my_description("Trade tokenized US stocks from Telegram.\n\n"
+                                     "🎮 Practice with $1,000 of pretend money: no wallet, no risk\n"
+                                     "🧠 Ask anything: \"how's NVDA?\", \"top movers this week\"\n"
+                                     "🔔 Price alerts and a daily brief\n"
+                                     "💸 Real buys of NVDA, TSLA, AAPL and more on Solana, approved in your own wallet\n\n"
+                                     "🔐 I never hold your funds or keys. Live prices from the CoinGecko API.")
     except Exception:
         logging.warning("bot description not set", exc_info=True)
 
@@ -1266,11 +1271,8 @@ def build_dispatcher():
     async def _start(m: Message):
         await clear_old_keyboard(m)
         text, kb = await start_welcome(m.chat.id)
-        try:
-            await m.answer_photo(f"{APP_URL}/banner-wallstreet.png", caption=fmt(text), reply_markup=kbd(kb))
-        except Exception:
-            logging.warning("banner send failed; sending text", exc_info=True)
-            await m.answer(fmt(text), reply_markup=kbd(kb), link_preview_options=nopreview)
+        # the banner lives on the "What can this bot do?" screen (BotFather picture); /start stays text so taps edit cleanly
+        await m.answer(fmt(text), reply_markup=kbd(kb), link_preview_options=nopreview)
 
     @dp.message(Command("help", ignore_case=True))
     async def _help(m: Message):
