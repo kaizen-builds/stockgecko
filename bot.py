@@ -396,7 +396,8 @@ async def reply_buy(arg: str, chat: int):
             lines.append("⚠️ " + j["warning"])
     else:
         lines.append("Price check unavailable right now.")
-    lines.append("Fees: network under 1¢. A first buy of a stock adds ~0.002 SOL (refundable) for its token account.")
+    lines.append("You pay in USDC. Keep about 0.003 SOL in the wallet for fees: network under 1¢, plus ~0.002 SOL "
+                 "(refundable) the first time you buy a stock, for its token account.")
     lines.append(f"Wallet: {w['pubkey'][:4]}…{w['pubkey'][-4:]}\nYou approve in your own wallet. {NFA}")
     lines.append("Tap an amount to get your approve link.")
     amts = [(f"Buy ${a}", f"cfm:{t}:{a}") for a in (5, 10, 25)]
@@ -877,7 +878,8 @@ async def route(data: str, chat: int):
     if data in ("menu:stock", "go:research"):
         out = await picker("Pick a stock to research.", "rsc")
     elif data == "go:trade":
-        out = await picker("💸 ‹b›Real buy‹/b›: uses USDC from your linked wallet. Pick a stock.\n"
+        out = await picker("💸 ‹b›Real buy‹/b›: pays with USDC from your linked wallet, plus about 0.003 SOL "
+                           "for network fees. Pick a stock.\n"
                            "Want to try first? Use 🎮 Practice.", "buy", ":10")
         out = out[0], out[1] + [[("🎮 Practice instead", "go:prac")]]
     else:

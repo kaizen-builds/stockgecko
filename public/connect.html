@@ -13,7 +13,8 @@ a.b{background:#1a2f23;color:#e8f3ec}#s{margin:0 0 8px;font-size:14px;min-height
 <h1 style="text-align:center">Link your wallet</h1>
 <p style="text-align:center"><b>Why sign?</b> It works like a login: it proves this wallet is yours. It's free, no funds move, and StockGecko never sees your keys. After signing, you'll go back to Telegram and the bot will confirm.</p>
 <div id="s"></div><div id="w"></div>
-</main><script>
+<p style="text-align:center;margin:12px 0 0"><a href="https://t.me/Stockgecko_bot" style="color:#7ed957">↩︎ Back to Telegram</a></p>
+</main><script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script><script>
 const t = new URLSearchParams(location.search).get("t") || "";
 const $ = (id) => document.getElementById(id), say = (m) => { $("s").textContent = m; };
 const found = () => [["Phantom", window.phantom && window.phantom.solana && window.phantom.solana.isPhantom ? window.phantom.solana : null],
@@ -42,7 +43,16 @@ async function link(name, p, msg) {
   if (!r.ok) return say("This link expired. Tap Connect in the bot again.");
   const msg = (await r.json()).msg, list = found();
   if (list.length) list.forEach(([n, p]) => { const b = document.createElement("button"); b.textContent = "Connect " + n; b.onclick = () => link(n, p, msg); $("w").append(b); });
-  else {
+  else if (!/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+    say("On a computer: scan with your phone to open this in Phantom, or install a wallet extension and reload.");
+    try {
+      const q = qrcode(0, "M"); q.addData(links[0][1]); q.make();
+      const d = document.createElement("div"); d.style.cssText = "background:#fff;padding:12px;border-radius:12px;width:fit-content;margin:8px auto";
+      d.innerHTML = q.createSvgTag(5, 0); $("w").append(d);
+    } catch (e) {}
+    [["Get Phantom extension", "https://phantom.com/download"], ["Get Solflare extension", "https://solflare.com/download"]]
+      .forEach(([n, h]) => { const a = document.createElement("a"); a.className = "b"; a.textContent = n; a.href = h; a.target = "_blank"; $("w").append(a); });
+  } else {
     say("Open this page inside your wallet app:");
     links.forEach(([n, h]) => { const a = document.createElement("a"); a.className = "b"; a.textContent = n; a.href = h; $("w").append(a); });
     const c = document.createElement("button"); c.textContent = "Other wallet: copy link";
