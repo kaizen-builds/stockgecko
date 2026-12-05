@@ -175,11 +175,21 @@ HINT_STOCK = "Or type /stock TICKER, e.g. /stock NVDA."
 HINT_TRADE = "Or type /buy TICKER [usd], e.g. /buy TSLA 10."
 
 
+HEADLINE = ("NVDA", "TSLA", "AAPL")
+
+
 async def _liquid_tickers(n: int) -> list[str]:
-    r = await tools.ideas("7d", n)
-    if "error" in r:
-        return []
-    return [i["ticker"] for i in r.get("ideas") or []]
+    """Pickers: the names people expect (NVDA, TSLA, AAPL) first, then this week's liquid movers."""
+    out = []
+    for t in HEADLINE:
+        s = await coingecko.exact(t)
+        if s and (s.get("volume_24h_usd") or 0) >= tools.VOL_FLOOR:
+            out.append(s["ticker"])
+    r = await tools.ideas("7d", n + len(out))
+    for i in (r.get("ideas") or []) if "error" not in r else []:
+        if i["ticker"] not in out:
+            out.append(i["ticker"])
+    return out[:n]
 
 
 def _ok(text, buttons=None, reply=None, photo=None):
@@ -227,8 +237,9 @@ async def reply_stock(arg: str = "", fresh: bool = False):
         lines.append(ag)
     if (s.get("volume_24h_usd") or 0) < tools.VOL_FLOOR:
         lines.append("⚠️ Thin trading: this price may not be reliable.")
-    kb = [[("🔄 Refresh", f"stk:{t}:r"), ("🧠 Research", f"rsc:{t}"), ("💸 Buy", f"buy:{t}:10")],
-          [("⚖️ Compare", f"cmp:{t}"), ("👁 Watch", f"wat:{t}"), ("🎮 Practice", f"pbuy:{t}")]]
+    kb = [[("🔄 Refresh", f"stk:{t}:r"), ("🧠 Research", f"rsc:{t}"), ("👁 Watch", f"wat:{t}")],
+          [("⚖️ Compare", f"cmp:{t}"), ("🎮 Practice buy", f"pbuy:{t}")],
+          [("💸 Buy (real money)", f"buy:{t}:10")]]
     return _ok("\n".join(lines) + _foot(), kb)
 
 
@@ -255,7 +266,8 @@ async def reply_research(arg: str = ""):
     lines += ["", f"Suggested: alert me {sg['label']} ({sg['dir']} {usd(sg['level'])})", NFA]
     lvl = f"{sg['level']:g}"
     kb = [[(f"🔔 Set that alert", f"rst:{t}:{sg['dir'][0]}:{lvl}")],
-          [("📊 Card", f"stk:{t}"), ("🎮 Practice", f"pbuy:{t}"), ("💸 Buy", f"buy:{t}:10")]]
+          [("📊 Card", f"stk:{t}"), ("🎮 Practice buy", f"pbuy:{t}")],
+          [("💸 Buy (real money)", f"buy:{t}:10")]]
     return _ok("\n".join(lines) + _foot(), kb)
 
 
@@ -394,6 +406,11 @@ async def reply_buy(arg: str, chat: int):
     return _ok("\n".join(lines) + _foot(), rows)
 
 
+def _cash(v: float) -> str:
+    """Money for P&L: always cents, sign in front: +$0.04, -$1,234.50."""
+    return ("+" if v >= 0 else "-") + f"${abs(v):,.2f}"
+
+
 async def reply_practice(arg: str, chat: int):
     """Practice mode: pretend $1,000, instant fills at the CoinGecko price. No wallet, no real money."""
     toks = arg.replace(",", " ").split()
@@ -413,15 +430,19 @@ async def reply_practice(arg: str, chat: int):
             return _ok(f"🎮 ‹b›Practice buy filled‹/b›\n{usd(r['amount'])} of {r['ticker']} at {usd(r['price'])}"
                        f" = {_fmt_units(r['units'])} {r['ticker']}\nPractice cash left: {usd(r['cash'])}\n"
                        "Filled at the CoinGecko price. No real money moved." + _foot(),
-                       [[("🎮 My practice", "go:prac"), (f"➕ More {r['ticker']}", f"pbuy:{r['ticker']}")],
-                        [("🧠 Research it", f"rsc:{r['ticker']}"), ("💸 Buy for real", f"buy:{r['ticker']}:10")]])
+                       [[("🎮 My practice", "go:prac"), (f"🎮 Practice more {r['ticker']}", f"pbuy:{r['ticker']}")],
+                        [("🧠 Research it", f"rsc:{r['ticker']}")]])
         if toks and toks[0].lower() == "sell" and len(toks) > 1:
-            r = await paper.sell(chat, toks[1])
+            pc = _num(toks[2].rstrip("%")) if len(toks) > 2 else 100
+            if not pc or not 0 < pc <= 100:
+                return _ok("Sell a percent from 1 to 100, e.g. practice sell NVDA 50")
+            r = await paper.sell(chat, toks[1], pc / 100)
             if "error" in r:
                 return _ok("🎮 " + r["error"], [[("🎮 My practice", "go:prac")]])
             face = "🟢" if r["pnl"] >= 0 else "🔴"
-            return _ok(f"🎮 ‹b›Practice sell filled‹/b›\nSold all {r['ticker']} at {usd(r['price'])} for {usd(r['value'])}\n"
-                       f"{face} Result: {'+' if r['pnl'] >= 0 else '-'}{usd(abs(r['pnl']))}\nPractice cash: {usd(r['cash'])}" + _foot(),
+            what = "all" if r["frac"] >= 0.999 else f"{r['frac'] * 100:g}%"
+            return _ok(f"🎮 ‹b›Practice sell filled‹/b›\nSold {what} of {r['ticker']} ({_fmt_units(r['units'])}) at {usd(r['price'])} "
+                       f"for ${r['value']:,.2f}\n{face} Result: {_cash(r['pnl'])}\nPractice cash: ${r['cash']:,.2f}" + _foot(),
                        [[("🎮 My practice", "go:prac")]])
         if toks and toks[0].lower() == "reset":
             await paper.reset(chat)
@@ -433,18 +454,22 @@ async def reply_practice(arg: str, chat: int):
         return _ok(NO_STORE)
     face = "🟢" if v["pnl"] >= 0 else "🔴"
     lines = ["🎮 ‹b›Practice portfolio‹/b› (pretend money)",
-             f"Total {usd(v['total'])} · {face} {'+' if v['pnl'] >= 0 else '-'}{usd(abs(v['pnl']))} ({pct(v['pnl_pct'])}) since start",
-             f"Cash {usd(v['cash'])}"]
+             f"Total ${v['total']:,.2f} · {face} {_cash(v['pnl'])} ({pct(v['pnl_pct'])}) since start",
+             f"Cash ${v['cash']:,.2f}"]
     if v["rows"]:
         lines.append("")
         for r in v["rows"]:
-            pl = "" if r["pnl"] is None else f" · {'🟢 +' if r['pnl'] >= 0 else '🔴 -'}{usd(abs(r['pnl']))}"
-            lines.append(f"{r['ticker']}  {usd(r['value']) if r['value'] is not None else 'n/a'}{pl}")
+            head = f"‹b›{r['ticker']}‹/b› {_fmt_units(r['units'])} @ {usd(r['avg'])} avg"
+            if r["value"] is None:
+                lines.append(head + " · no live price")
+                continue
+            dot = "🟢" if r["pnl"] >= 0 else "🔴"
+            lines.append(f"{head}\n   now ${r['value']:,.2f} · {dot} {_cash(r['pnl'])} ({pct(r['pnl_pct'])})")
     else:
         lines += ["", f"You start with {usd(paper.START)} of pretend cash. Buy any stock in one tap, at live CoinGecko prices, "
                       "and see how you'd do. No wallet needed."]
     kb = [[("🎮 Practice-buy a stock", "pbuy:")]]
-    sells = [(f"Sell {r['ticker']}", f"ps:{r['ticker']}") for r in v["rows"][:6]]
+    sells = [(f"Sell {r['ticker']}…", f"psq:{r['ticker']}") for r in v["rows"][:6]]
     kb += [sells[i:i + 3] for i in range(0, len(sells), 3)]
     kb.append([("🔁 Reset", "prst"), ("🏠 Menu", "menu:home")])
     return _ok("\n".join(lines) + _foot(), kb)
@@ -546,7 +571,7 @@ async def reply_portfolio(arg: str = ""):
     if not holdings:
         lines = [f"No tokenized stocks in wallet {addr[:4]}…{addr[-4:]} yet.",
                  "Try one with pretend money first, or buy a stock."]
-        return _ok("\n".join(lines) + _foot(), [[("🎮 Practice $1,000", "go:prac"), ("💸 Buy", "go:trade")]])
+        return _ok("\n".join(lines) + _foot(), [[("🎮 Practice $1,000", "go:prac"), ("💸 Buy (real)", "go:trade")]])
     lines = ["Portfolio — balances from Solana, values from CoinGecko:"]
     shown = holdings[:15]
     for h in shown:
@@ -797,31 +822,25 @@ async def start_view(chat: int):
             await store.hset(f"user:{chat}", "onboarded", True)
     except Exception:
         logging.warning("user state unavailable", exc_info=True)
-    ck = u.get("checklist") or {}
-    text = "What do you want to do?\n\n" + "\n".join(("🟢 " if ck.get(k) else "⚪ ") + t for k, t in CHECK)
-    kb = [[("🔎 Research a stock", "go:research"), ("📈 Top movers", "menu:top")],
-          [("💸 Buy", "go:trade"), ("👛 Portfolio", "menu:portfolio")],
+    text = "What do you want to do?"
+    kb = [[("🎮 Try with pretend $1,000", "go:prac")],
+          [("🔎 Research a stock", "go:research"), ("📈 Top movers", "menu:top")],
           [("🔔 Alerts", "menu:alerts"), ("☀️ Daily brief", "go:sub")],
-          [("🧺 Baskets", "menu:baskets"), ("🔗 Wallet", "menu:connect")],
-          [("💬 How's NVDA?", "stk:NVDA"), ("🎮 Practice $1,000", "go:prac")]]
+          [("💸 Buy (real money)", "go:trade"), ("👛 Portfolio", "menu:portfolio")],
+          [("🧺 Baskets", "menu:baskets"), ("🔗 Wallet", "menu:connect")]]
     return text, kb
 
 
-WELCOME = ("Welcome to your tokenized stock desk.\n"
-           "Research stocks like NVDA and TSLA, set alerts, and buy in a few taps. "
-           "Or just chat with me in plain words.\n\n"
-           "🔐 ‹b›Safe by design‹/b›\n"
-           "• You approve every trade in your own wallet. I never hold your keys or funds.\n"
-           "• I will never ask for your seed phrase or private key.\n"
-           "• I never message you first, except alerts you set.\n\n")
+WELCOME = ("Tokenized US stocks on Solana, right here in chat. Ask me anything, like \"how's NVDA?\"\n\n"
+           "🔐 You approve every trade in your own wallet. I never hold keys or funds, "
+           "never ask for your seed phrase, and never message you first except alerts you set.\n\n"
+           "New here? Start with pretend money 👇")
 
 
 async def start_welcome(chat: int):
     """/start: banner caption + menu. Buttons open new messages, since a photo message can't become text."""
     text, kb = await start_view(chat)
-    text = WELCOME + "‹b›Get started‹/b›" + text.removeprefix("What do you want to do?\n")
-    kb = [[(l, u if u.startswith("http") else u + ":n") for l, u in row] for row in kb]
-    return text, kb
+    return WELCOME, kb
 
 
 async def picker(title: str, pre: str, tail: str = ""):
@@ -843,7 +862,9 @@ async def route(data: str, chat: int):
     if data in ("menu:stock", "go:research"):
         out = await picker("Pick a stock to research.", "rsc")
     elif data == "go:trade":
-        out = await picker("Pick a stock to trade.", "buy", ":10")
+        out = await picker("💸 ‹b›Real buy‹/b›: uses USDC from your linked wallet. Pick a stock.\n"
+                           "Want to try first? Use 🎮 Practice.", "buy", ":10")
+        out = out[0], out[1] + [[("🎮 Practice instead", "go:prac")]]
     else:
         if k == "top" or data == "menu:top":
             r = await reply_top(rest if k == "top" else "24h")
@@ -860,8 +881,12 @@ async def route(data: str, chat: int):
         elif k == "pb" and rest.count(":") == 1:
             t_, a_ = rest.split(":")
             r = await reply_practice(f"buy {t_} {a_}", chat)
+        elif k == "psq" and rest:
+            r = _ok(f"🎮 How much of your practice {rest} to sell?",
+                    [[("25%", f"ps:{rest}:25"), ("50%", f"ps:{rest}:50"), ("All", f"ps:{rest}:100")], [("🎮 My practice", "go:prac")]])
         elif k == "ps" and rest:
-            r = await reply_practice(f"sell {rest}", chat)
+            t_, _, pc_ = rest.partition(":")
+            r = await reply_practice(f"sell {t_} {pc_ or 100}", chat)
         elif data == "prst":
             r = _ok("🎮 Reset practice? Your pretend positions are cleared and cash goes back to $1,000.",
                     [[("Yes, reset", "prst:y"), ("Cancel", "go:prac")]])
@@ -959,7 +984,9 @@ async def route(data: str, chat: int):
         else:
             return None
         out = r[0], r[1]
-    return out[0], out[1] + [NAV]
+    has_menu = any(isinstance(b, (list, tuple)) and any(isinstance(x, tuple) and x[1] == "menu:home" for x in (b if isinstance(b, list) else [b]))
+                   for b in out[1])
+    return out[0], out[1] + ([] if has_menu else [NAV])
 
 
 async def set_commands(bot) -> None:
@@ -1177,16 +1204,20 @@ def build_dispatcher():
             data = q.data or ""
             new = data.endswith(":n")  # ":n" = open as a new message so the list stays on screen
             task = asyncio.ensure_future(route(data[:-2] if new else data, chat))
+            photo = bool(getattr(msg, "photo", None))
             done, _ = await asyncio.wait({task}, timeout=1.0)
             if not done and not new and hasattr(msg, "edit_text"):
-                await msg.edit_text(fmt(PH))
+                await (msg.edit_caption(caption=fmt(PH)) if photo else msg.edit_text(fmt(PH)))
             out = await task
             if out is None or not hasattr(msg, "edit_text"):
                 raise LookupError(q.data)
-            if new:
-                await msg.answer(fmt(out[0]), reply_markup=kbd(out[1]), link_preview_options=nopreview)
+            body = fmt(out[0])
+            if new or (photo and len(body) > 1000):  # captions hold 1024 chars; longer screens get a new message
+                await msg.answer(body, reply_markup=kbd(out[1]), link_preview_options=nopreview)
+            elif photo:
+                await msg.edit_caption(caption=body, reply_markup=kbd(out[1]))
             else:
-                await msg.edit_text(fmt(out[0]), reply_markup=kbd(out[1]), link_preview_options=nopreview)
+                await msg.edit_text(body, reply_markup=kbd(out[1]), link_preview_options=nopreview)
         except TelegramBadRequest as e:
             if "message is not modified" not in str(e):
                 logging.warning("callback edit failed: %s", e)

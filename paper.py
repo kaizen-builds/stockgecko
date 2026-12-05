@@ -51,7 +51,7 @@ async def _buy(chat: int, symbol: str, amount: float) -> dict:
     return {"ticker": t, "price": price, "units": units, "amount": amount, "cash": p["cash"]}
 
 
-async def _sell(chat: int, symbol: str) -> dict:
+async def _sell(chat: int, symbol: str, frac: float = 1.0) -> dict:
     p = await load(chat)
     t = next((k for k in p["pos"] if k.upper() == symbol.upper()), None)
     if not t:
@@ -59,11 +59,18 @@ async def _sell(chat: int, symbol: str) -> dict:
     s = await coingecko.find(t)
     if not s or s.get("price_usd") is None:
         return {"error": f"I don't have a live price for {t} right now. Try again in a minute."}
-    pos = p["pos"].pop(t)
-    value = pos["units"] * s["price_usd"]
+    frac = min(max(frac, 0.0), 1.0) or 1.0
+    pos = p["pos"][t]
+    units, cost = pos["units"] * frac, pos["cost"] * frac
+    if frac >= 0.999:
+        p["pos"].pop(t)
+    else:
+        p["pos"][t] = {"units": pos["units"] - units, "cost": pos["cost"] - cost}
+    value = units * s["price_usd"]
     p["cash"] = round(p["cash"] + value, 6)
     await store.set(_key(chat), p)
-    return {"ticker": t, "price": s["price_usd"], "value": value, "pnl": value - pos["cost"], "cash": p["cash"]}
+    return {"ticker": t, "price": s["price_usd"], "units": units, "value": value, "pnl": value - cost,
+            "frac": frac, "cash": p["cash"]}
 
 
 async def view(chat: int) -> dict:
@@ -75,7 +82,9 @@ async def view(chat: int) -> dict:
         value = pos["units"] * price if price is not None else None
         total += value if value is not None else pos["cost"]
         rows.append({"ticker": t, "units": pos["units"], "cost": pos["cost"], "price": price, "value": value,
-                     "pnl": None if value is None else value - pos["cost"]})
+                     "avg": pos["cost"] / pos["units"] if pos["units"] else None,
+                     "pnl": None if value is None else value - pos["cost"],
+                     "pnl_pct": None if value is None or not pos["cost"] else (value - pos["cost"]) / pos["cost"] * 100})
     rows.sort(key=lambda r: -(r["value"] or 0))
     return {"cash": p["cash"], "rows": rows, "total": total, "pnl": total - START,
             "pnl_pct": (total - START) / START * 100}
@@ -90,9 +99,9 @@ async def buy(chat: int, symbol: str, amount: float) -> dict:
         return {"error": "Still filling your last practice trade. Tap again in a second."}
 
 
-async def sell(chat: int, symbol: str) -> dict:
+async def sell(chat: int, symbol: str, frac: float = 1.0) -> dict:
     try:
         async with store.lock(f"lock:paper:{chat}"):
-            return await _sell(chat, symbol)
+            return await _sell(chat, symbol, frac)
     except store.Busy:
         return {"error": "Still filling your last practice trade. Tap again in a second."}
