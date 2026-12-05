@@ -756,7 +756,7 @@ async def reply_connect(arg: str, chat: int):
             a = w["pubkey"]
             return _ok(f"👛 Wallet linked: {a[:4]}…{a[-4:]}\nRead-only. You approve every trade in your wallet.",
                        [[("👛 My portfolio", "pf:me")], [("🧾 Recent trades", "go:log"), ("🔄 Change wallet", "disc:wallet")]])
-        tok = secrets.token_urlsafe(16)
+        tok = secrets.token_urlsafe(9)  # short link; single use and gone after 10 minutes
         await store.set(f"conn:{tok}", {"chat": chat, "msg": f"StockGecko wallet link. Code {tok[:8]}. Signing is free and moves no funds."}, ttl=600)
     except Exception:
         logging.exception("connect failed")

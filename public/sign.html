@@ -35,6 +35,8 @@ async function approve(p, S) {
     const res = await p.signAndSendTransaction(t), sig = res.signature || res;
     $("w").innerHTML = ""; say("Sent. Checking it on Solana…");
     const d = await post({ signature: String(sig) });
+    $("w").innerHTML = '<a class="b" href="https://t.me/Stockgecko_bot">↩︎ Back to Telegram</a>';
+    setTimeout(() => { location.href = "https://t.me/Stockgecko_bot"; }, 2500);
     say(d.state === "ok" ? "✅ Bought and confirmed on Solana. Go back to Telegram."
       : d.state === "failed" ? "❌ The swap didn't go through. No stock was bought. Go back to Telegram."
       : "⏳ Sent, not confirmed yet. Telegram has a Solscan link to check.");

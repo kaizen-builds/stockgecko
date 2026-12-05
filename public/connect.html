@@ -11,7 +11,7 @@ a.b{background:#1a2f23;color:#e8f3ec}#s{margin:0 0 8px;font-size:14px;min-height
 </style></head><body><main>
 <img src="/logo.png" alt="StockGecko" width="72" height="72" style="display:block;margin:0 auto 12px;border-radius:50%">
 <h1 style="text-align:center">Link your wallet</h1>
-<p style="text-align:center">You sign a free message to prove it's yours. No funds move, and StockGecko never sees your keys.</p>
+<p style="text-align:center"><b>Why sign?</b> It works like a login: it proves this wallet is yours. It's free, no funds move, and StockGecko never sees your keys. After signing, you'll go back to Telegram and the bot will confirm.</p>
 <div id="s"></div><div id="w"></div>
 </main><script>
 const t = new URLSearchParams(location.search).get("t") || "";
@@ -32,7 +32,8 @@ async function link(name, p, msg) {
     const res = await fetch("/api/connect", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ t, pubkey: pub, sig: btoa(String.fromCharCode(...new Uint8Array(sig))) }) });
     if (!res.ok) throw new Error((await res.json()).error || "failed");
-    $("w").innerHTML = ""; say("✅ Linked! Go back to Telegram.");
+    $("w").innerHTML = '<a class="b" href="https://t.me/Stockgecko_bot">↩︎ Back to Telegram</a>'; say("✅ Linked! Taking you back to Telegram…");
+    setTimeout(() => { location.href = "https://t.me/Stockgecko_bot"; }, 1200);
   } catch (e) { say("Not linked: " + (e.message || "cancelled") + ". Tap to try again."); }
 }
 (async () => {
