@@ -544,8 +544,14 @@ async def _confirm(rest: str, chat: int):
     except Exception:
         await policy.release(chat, amt)
         raise
-    return _ok(f"✅ Order ready: {usd(amt)} of {t}. Valid 10 minutes.\nTap below, check the numbers and approve in your wallet. I never sign for you." + _foot(),
-               [[("🔏 Approve in wallet", f"{APP_URL}/sign.html?o={oid}")]])
+    dl = (w.get("dl") or {}).get("w")
+    if dl:  # linked by deeplink: one tap opens the wallet app with the swap ready
+        import deeplink
+        kb = [[(f"🔏 Approve in {deeplink.WALLETS[dl][2]}", f"{APP_URL}/api/dl?k=s&o={oid}")],
+              [("🌐 Use the web page instead", f"{APP_URL}/sign.html?o={oid}")]]
+    else:
+        kb = [[("🔏 Approve in wallet", f"{APP_URL}/sign.html?o={oid}")]]
+    return _ok(f"✅ Order ready: {usd(amt)} of {t}. Valid 10 minutes.\nTap below, check the numbers and approve in your wallet. I never sign for you." + _foot(), kb)
 
 
 
@@ -757,12 +763,21 @@ async def reply_connect(arg: str, chat: int):
             return _ok(f"👛 Wallet linked: {a[:4]}…{a[-4:]}\nRead-only. You approve every trade in your wallet.",
                        [[("👛 My portfolio", "pf:me")], [("🧾 Recent trades", "go:log"), ("🔄 Change wallet", "disc:wallet")]])
         tok = secrets.token_urlsafe(9)  # short link; single use and gone after 10 minutes
-        await store.set(f"conn:{tok}", {"chat": chat, "msg": f"StockGecko wallet link. Code {tok[:8]}. Signing is free and moves no funds."}, ttl=600)
+        conn = {"chat": chat, "msg": f"StockGecko wallet link. Code {tok[:8]}. Signing is free and moves no funds."}
+        kb = []
+        try:  # one-tap: the wallet app opens, you approve, it sends you back here
+            import deeplink
+            conn["dpub"], conn["dsec"] = deeplink.new_keypair()
+            kb.append([(deeplink.WALLETS[n][2], deeplink.connect_url(n, conn["dpub"], tok)) for n in ("phantom", "solflare")])
+        except Exception:
+            logging.warning("deeplink keys unavailable", exc_info=True)
+        await store.set(f"conn:{tok}", conn, ttl=600)
     except Exception:
         logging.exception("connect failed")
         return _ok("Wallet link isn't available right now. Try again in a moment.")
-    return _ok("🔗 Link your wallet once. It opens a page where you sign a free message. No funds move, and I never see your keys.\nThe link works for 10 minutes.",
-               [[("🔗 Open wallet page", f"{APP_URL}/connect.html?t={tok}")]])
+    kb.append([("🌐 Other wallet or computer", f"{APP_URL}/connect.html?t={tok}")])
+    return _ok("🔗 ‹b›Link your wallet once‹/b›\nTap your wallet. It opens, you approve, and it brings you back here. "
+               "No funds move, and I never see your keys. Works for 10 minutes.", kb)
 
 
 CHAT_HANDLERS = {"practice": reply_practice, "paper": reply_practice, "portfolio": reply_portfolio_chat, "log": reply_log, "buy": reply_buy, "trade": reply_buy, "connect": reply_connect, "subscribe": reply_subscribe, "unsubscribe": reply_unsubscribe, "watch": reply_watch, "target": reply_target, "alerts": reply_alerts,
