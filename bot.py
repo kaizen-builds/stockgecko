@@ -1010,7 +1010,7 @@ def build_dispatcher():
         await clear_old_keyboard(m)
         text, kb = await start_welcome(m.chat.id)
         try:
-            await m.answer_photo(f"{APP_URL}/banner.png", caption=fmt(text), reply_markup=kbd(kb))
+            await m.answer_photo(f"{APP_URL}/banner-wallstreet.png", caption=fmt(text), reply_markup=kbd(kb))
         except Exception:
             logging.warning("banner send failed; sending text", exc_info=True)
             await m.answer(fmt(text), reply_markup=kbd(kb), link_preview_options=nopreview)
