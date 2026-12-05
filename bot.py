@@ -701,6 +701,23 @@ async def start_view(chat: int):
     return text, kb
 
 
+WELCOME = ("Welcome to your tokenized stock desk.\n"
+           "Research stocks like NVDA and TSLA, set alerts, and buy in a few taps. "
+           "Or just chat with me in plain words.\n\n"
+           "🔐 ‹b›Safe by design‹/b›\n"
+           "• You approve every trade in your own wallet. I never hold your keys or funds.\n"
+           "• I will never ask for your seed phrase or private key.\n"
+           "• I never message you first, except alerts you set.\n\n")
+
+
+async def start_welcome(chat: int):
+    """/start: banner caption + menu. Buttons open new messages, since a photo message can't become text."""
+    text, kb = await start_view(chat)
+    text = WELCOME + "‹b›Get started‹/b›" + text.removeprefix("What do you want to do?\n")
+    kb = [[(l, u if u.startswith("http") else u + ":n") for l, u in row] for row in kb]
+    return text, kb
+
+
 async def picker(title: str, pre: str, tail: str = ""):
     t = await _liquid_tickers(6)
     if not t:
@@ -991,8 +1008,12 @@ def build_dispatcher():
     @dp.message(Command("start"))
     async def _start(m: Message):
         await clear_old_keyboard(m)
-        text, kb = await start_view(m.chat.id)
-        await m.answer(fmt(text), reply_markup=kbd(kb), link_preview_options=nopreview)
+        text, kb = await start_welcome(m.chat.id)
+        try:
+            await m.answer_photo(f"{APP_URL}/banner.png", caption=fmt(text), reply_markup=kbd(kb))
+        except Exception:
+            logging.warning("banner send failed; sending text", exc_info=True)
+            await m.answer(fmt(text), reply_markup=kbd(kb), link_preview_options=nopreview)
 
     @dp.message(Command("help"))
     async def _help(m: Message):
