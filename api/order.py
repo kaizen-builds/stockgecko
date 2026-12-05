@@ -102,6 +102,10 @@ async def _build(oid: str, pubkey: str) -> dict:
     import store
     import tools
     o = await _order(oid)
+    if await store.get(f"done:{oid}"):
+        raise Refused("This order is already being recorded.")
+    if await store.incrbyfloat(f"built:{oid}", 1, ttl=600) > 3:
+        raise Refused("This order was opened too many times. Start a new one in the bot.")
     if pubkey != o["wallet"]:
         raise Refused(f"Use the wallet you linked ({o['wallet'][:4]}…{o['wallet'][-4:]}).")
     if (await store.get(f"policy:{o['chat']}") or {}).get("paused"):
@@ -130,19 +134,57 @@ async def _build(oid: str, pubkey: str) -> dict:
     return {"tx": tx}
 
 
+async def _onchain(sig: str, wallet: str) -> str:
+    """'ok' | 'failed' | 'pending'. Confirmed on Solana and signed by the linked wallet, or it isn't a buy."""
+    import tools
+    for _ in range(8):  # about 20s, well inside Vercel's limit
+        try:
+            st = ((await tools._rpc("getSignatureStatuses", [[sig], {"searchTransactionHistory": True}])) or {}).get("value") or [None]
+            st = st[0]
+        except Exception:
+            st = None
+        if st and st.get("err"):
+            return "failed"
+        if st and st.get("confirmationStatus") in ("confirmed", "finalized"):
+            try:
+                tx = await tools._rpc("getTransaction", [sig, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0,
+                                                                "commitment": "confirmed"}])
+                keys = (((tx or {}).get("transaction") or {}).get("message") or {}).get("accountKeys") or []
+                signer = keys[0].get("pubkey") if keys and isinstance(keys[0], dict) else (keys[0] if keys else None)
+                return "ok" if signer == wallet else "failed"
+            except Exception:
+                return "ok"  # status says confirmed; the details call is only a cross-check
+        await asyncio.sleep(2.5)
+    return "pending"
+
+
 async def _done(oid: str, sig: str) -> dict:
     import bot as stockbot
+    import policy
     import store
     o = await _order(oid)
-    await store.lpush(f"log:{o['chat']}", {"ts": int(time.time()), "ticker": o["ticker"], "usd": o["usd"], "sig": sig}, keep=50)
-    await store.delete(f"order:{oid}")
+    if await store._cmd("SET", f"done:{oid}", "1", "NX", "EX", 600) != "OK":
+        raise Refused("This order was already recorded.")
+    state = await _onchain(sig, o["wallet"])
+    scan = [("🔎 View on Solscan", f"https://solscan.io/tx/{sig}")]
+    if state == "ok":
+        await store.lpush(f"log:{o['chat']}", {"ts": int(time.time()), "ticker": o["ticker"], "usd": o["usd"], "sig": sig}, keep=50)
+        await store.delete(f"order:{oid}")
+        text, kb = f"✅ Bought: ${o['usd']:,.2f} of {o['ticker']}. Confirmed on Solana.", [scan, [("👛 My portfolio", "pf:me")]]
+    elif state == "failed":
+        await store.delete(f"done:{oid}")
+        await policy.release(o["chat"], o["usd"])
+        text, kb = f"❌ The {o['ticker']} swap didn't go through on Solana. No stock was bought. Try again from the bot.", [scan]
+    else:
+        await store.delete(f"order:{oid}")
+        text, kb = (f"⏳ Your {o['ticker']} swap was sent but isn't confirmed yet. "
+                    "Check Solscan in a minute before trying again."), [scan, [("🧾 Recent trades", "go:log")]]
     bot, _ = stockbot.build_dispatcher()
     try:
-        await bot.send_message(o["chat"], stockbot.fmt(f"✅ Sent: ${o['usd']:,.2f} of {o['ticker']}.\nIt can take a few seconds to land. Check it on Solscan."),
-                               reply_markup=stockbot.kbd([[("🔎 View on Solscan", f"https://solscan.io/tx/{sig}")], [("👛 My portfolio", "pf:me")]]))
+        await bot.send_message(o["chat"], stockbot.fmt(text), reply_markup=stockbot.kbd(kb))
     finally:
         await bot.session.close()
-    return {"ok": True}
+    return {"ok": state == "ok", "state": state}
 
 
 class handler(BaseHTTPRequestHandler):

@@ -1,5 +1,6 @@
 """StockGecko Telegram bot (aiogram 3, long polling). The bot never holds keys or signs."""
 import asyncio
+import math
 import html
 from datetime import datetime, timezone
 import logging
@@ -152,10 +153,12 @@ def big(v) -> str:
 
 
 def _num(tok: str):
+    """A real, finite number or None: 'nan', 'inf' and '1e999' are not amounts."""
     try:
-        return float(tok)
-    except ValueError:
+        v = float(tok)
+    except (TypeError, ValueError):
         return None
+    return v if math.isfinite(v) else None
 
 
 def _foot(*extras: str) -> str:
@@ -362,9 +365,11 @@ async def reply_buy(arg: str, chat: int):
         w = None
     if not w:
         return _ok("Link your wallet first. It takes one tap and you only do it once.", [[("🔗 Link wallet", "go:connect")]])
-    s = await coingecko.find(toks[0])
+    s = await coingecko.exact(toks[0])
     if not s:
-        return _ok(f"I don't know {toks[0].upper()}. Try /stock {toks[0].upper()}.")
+        sug = await coingecko.suggest(toks[0])
+        return _ok(f"I only buy by exact ticker, and {toks[0].upper()} isn't one." + (f" Did you mean {sug}?" if sug else ""),
+                   [[(f"💸 Buy {sug}", f"buy:{sug}:{amt:g}")]] if sug else None)
     t = s["ticker"]
     if (s.get("volume_24h_usd") or 0) < tools.VOL_FLOOR:
         return _ok(f"{t} has too little trading right now to price safely, so I won't prepare a buy.")
@@ -446,7 +451,7 @@ async def reply_practice(arg: str, chat: int):
 
 
 async def practice_amounts(symbol: str):
-    s = await coingecko.find(symbol)
+    s = await coingecko.exact(symbol)
     if not s:
         return _ok(f"I don't know {symbol.upper()}.")
     t = s["ticker"]
@@ -468,10 +473,18 @@ async def reply_log(arg: str, chat: int):
 
 
 async def reply_confirm(rest: str, chat: int):
+    try:
+        async with store.lock(f"lock:cfm:{chat}", ttl=20, wait=0.5):
+            return await _confirm(rest, chat)
+    except store.Busy:
+        return _ok("⏳ Already preparing your order. One moment.")
+
+
+async def _confirm(rest: str, chat: int):
     t, _, a = rest.partition(":")
     amt = _num(a)
     w = await store.get(f"wallet:{chat}")
-    if not amt or not w:
+    if not amt or not w or not await coingecko.exact(t):
         return None
     why = await policy.check(chat, amt)  # always before any order or link
     if why:
@@ -497,9 +510,15 @@ async def reply_confirm(rest: str, chat: int):
         short = None
     if short:
         return _ok("💳 " + short, [[("🔄 Check again", f"cfm:{t}:{amt:g}")], [("🏠 Menu", "menu:home")]])
+    why = await policy.reserve(chat, amt)  # atomic: double taps can't pass the daily limit
+    if why:
+        return _ok("🛑 " + why, [[("🏠 Menu", "menu:home")]])
     oid = secrets.token_urlsafe(8)
-    await store.set(f"order:{oid}", order, ttl=600)
-    await policy.record(chat, amt)
+    try:
+        await store.set(f"order:{oid}", order, ttl=600)
+    except Exception:
+        await policy.release(chat, amt)
+        raise
     return _ok(f"✅ Order ready: {usd(amt)} of {t}. Valid 10 minutes.\nTap below, check the numbers and approve in your wallet. I never sign for you." + _foot(),
                [[("🔏 Approve in wallet", f"{APP_URL}/sign.html?o={oid}")]])
 
@@ -908,8 +927,11 @@ async def route(data: str, chat: int):
             return f"How much should I prepare when {rest} hits your target?", [[(f"${a}", f"tb:{rest}:{a}") for a in (5, 10, 25)], NAV[0]]
         elif k == "tb" and rest.count(":") == 1:
             t, _, a = rest.partition(":")
-            ok = await alerts.set_target_buy(chat, t, float(a))
-            return (f"✅ When {t} hits your target I'll prepare a ${float(a):g} buy. You still confirm and approve it in your wallet."
+            a = _num(a)
+            if not a or not 0 < a <= 250:
+                return None
+            ok = await alerts.set_target_buy(chat, t, a)
+            return (f"✅ When {t} hits your target I'll prepare a ${a:g} buy. You still confirm and approve it in your wallet."
                     if ok else "Set a target first: /target " + t + " above LEVEL"), [[("📋 My alerts", "menu:alerts")]]
         elif k == "amt" and rest:
             await store.set(f"amt:{chat}", rest, ttl=600)
@@ -954,6 +976,11 @@ async def set_commands(bot) -> None:
 _PERIOD_WORDS = (("month", "30d"), ("30d", "30d"), ("week", "7d"), ("7d", "7d"))
 
 
+COMMON_WORDS = {"now", "app", "hi", "hey", "hello", "ok", "okay", "yes", "no", "all", "are", "fun", "love", "go", "help",
+                "menu", "thanks", "thank", "cool", "nice", "good", "bad", "wow", "lol", "what", "why", "how", "when",
+                "who", "buy", "sell", "top", "news", "hold", "cash", "free", "money", "big", "hot", "new", "best"}
+
+
 async def fast_route(text: str):
     """Obvious data questions skip the LLM entirely: (command, arg) or None."""
     t = text.strip().lower().replace("\u2019", "'").replace("\u2018", "'").rstrip("?!. ")  # phones type curly apostrophes
@@ -961,9 +988,14 @@ async def fast_route(text: str):
         return None
     if t.split()[0] == "top" and len(t.split()) <= 4:
         return "top", next((p for w, p in _PERIOD_WORDS if w in t), "24h")
+    bare = re.match(r"^(\$)?([a-z]{1,6})$", t)
+    if bare:  # one word: only an exact ticker, and never a common word unless written as $TICKER
+        if not bare.group(1) and bare.group(2) in COMMON_WORDS:
+            return None
+        s = await coingecko.exact(bare.group(2))
+        return ("stock", s["ticker"]) if s else None
     m = (re.match(r"^(?:how'?s|hows|price of|price|what'?s|whats|check)\s+\$?([a-z0-9.]{1,12})$", t)
-         or re.match(r"^\$?([a-z0-9.]{1,12})\s+price$", t)
-         or re.match(r"^\$?([a-z]{1,6})$", t))
+         or re.match(r"^\$?([a-z0-9.]{1,12})\s+price$", t))
     if m:
         sym = m.group(1).upper()
         hits = [s for s in await coingecko.universe() if s["ticker"] == sym or s["ticker"].startswith(sym) and len(sym) >= 3]
@@ -988,11 +1020,11 @@ async def fast_route(text: str):
         toks = [x.lstrip("$") for x in t[4:].replace("of ", " ").split()]
         sym = next((x for x in toks if x.isalpha() and len(x) <= 6), None)
         amt = next((x for x in toks if _num(x) is not None), None)
-        if sym and await coingecko.find(sym):
+        if sym and await coingecko.exact(sym):
             return "buy", f"{sym.upper()} {amt or ''}".strip()
     m = (re.match(r"^(?:research|analy[sz]e|study|deep dive(?: on)?|tell me about|should i buy|is) \$?([a-z0-9.]{1,12})(?: a good buy| worth it| worth buying)?$", t)
          or re.match(r"^why is \$?([a-z0-9.]{1,12}) (?:moving|up|down|dropping|pumping|dumping)(?: today)?$", t))
-    if m and await coingecko.find(m.group(1)):
+    if m and await coingecko.exact(m.group(1)):
         return "research", m.group(1).upper()
     m = re.match(r"^why is \$?([a-z0-9.]{1,12}) (?:moving|up|down|dropping|pumping|dumping)(?: today)?$", t)
     if m and await coingecko.find(m.group(1)):
@@ -1119,7 +1151,7 @@ def build_dispatcher():
         except Exception:
             logging.warning("keyboard clear failed", exc_info=True)
 
-    @dp.message(Command("start"))
+    @dp.message(Command("start", ignore_case=True))
     async def _start(m: Message):
         await clear_old_keyboard(m)
         text, kb = await start_welcome(m.chat.id)
@@ -1129,7 +1161,7 @@ def build_dispatcher():
             logging.warning("banner send failed; sending text", exc_info=True)
             await m.answer(fmt(text), reply_markup=kbd(kb), link_preview_options=nopreview)
 
-    @dp.message(Command("help"))
+    @dp.message(Command("help", ignore_case=True))
     async def _help(m: Message):
         await m.answer(fmt(HELP_CORE), reply_markup=kbd([[("More", "help:more")]]), link_preview_options=nopreview)
 
@@ -1177,7 +1209,7 @@ def build_dispatcher():
         return h
 
     for n in (*HANDLERS, *CHAT_HANDLERS):
-        dp.message.register(mk(n), Command(n))
+        dp.message.register(mk(n), Command(n, ignore_case=True))
 
     @dp.message()
     async def _text(m: Message):

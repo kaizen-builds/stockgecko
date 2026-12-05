@@ -63,3 +63,39 @@ async def lpush(k, v, keep=10):
 
 async def lrange(k, a=0, b=-1) -> list:
     return [json.loads(x) for x in (await _cmd("LRANGE", k, a, b)) or []]
+
+
+async def incrbyfloat(k, by: float, ttl=None) -> float:
+    """Atomic add; returns the new total. Safe under double taps."""
+    v = float(await _cmd("INCRBYFLOAT", k, str(by)))
+    if ttl:
+        await _cmd("EXPIRE", k, ttl)
+    return v
+
+
+class Busy(Exception):
+    pass
+
+
+class lock:
+    """async with store.lock("lock:x"): one holder at a time across all serverless instances."""
+
+    def __init__(self, k, ttl=10, wait=4.0):
+        self.k, self.ttl, self.wait = k, ttl, wait
+
+    async def __aenter__(self):
+        import asyncio
+        import time
+        end = time.monotonic() + self.wait
+        while True:
+            if await _cmd("SET", self.k, "1", "NX", "EX", self.ttl) == "OK":
+                return self
+            if time.monotonic() > end:
+                raise Busy(self.k)
+            await asyncio.sleep(0.15)
+
+    async def __aexit__(self, *exc):
+        try:
+            await _cmd("DEL", self.k)
+        except Exception:
+            pass

@@ -33,8 +33,11 @@ async function approve(p, S) {
     const { tx } = await post({ pubkey: pub });
     const t = solanaWeb3.VersionedTransaction.deserialize(Uint8Array.from(atob(tx), (c) => c.charCodeAt(0)));
     const res = await p.signAndSendTransaction(t), sig = res.signature || res;
-    await post({ signature: String(sig) });
-    $("w").innerHTML = ""; say("✅ Sent! Go back to Telegram. It can take a few seconds to land.");
+    $("w").innerHTML = ""; say("Sent. Checking it on Solana…");
+    const d = await post({ signature: String(sig) });
+    say(d.state === "ok" ? "✅ Bought and confirmed on Solana. Go back to Telegram."
+      : d.state === "failed" ? "❌ The swap didn't go through. No stock was bought. Go back to Telegram."
+      : "⏳ Sent, not confirmed yet. Telegram has a Solscan link to check.");
   } catch (e) { say("Not sent: " + (e.message || "cancelled") + ". Tap to try again."); }
 }
 (async () => {

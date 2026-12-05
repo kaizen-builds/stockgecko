@@ -1,5 +1,6 @@
 """Practice mode: a pretend $1,000 per chat. Buys and sells fill instantly at the CoinGecko price.
 No wallet, no chain, no real money. Every price comes from CoinGecko at the moment of the trade."""
+import math
 import time
 
 import coingecko
@@ -23,7 +24,7 @@ async def reset(chat: int) -> None:
 
 
 async def _price(symbol: str):
-    s = await coingecko.find(symbol)
+    s = await coingecko.exact(symbol)
     if not s or s.get("price_usd") is None:
         return None, f"I don't have a live price for {symbol.upper()} right now."
     if (s.get("volume_24h_usd") or 0) < tools.VOL_FLOOR:
@@ -31,12 +32,12 @@ async def _price(symbol: str):
     return s, None
 
 
-async def buy(chat: int, symbol: str, amount: float) -> dict:
+async def _buy(chat: int, symbol: str, amount: float) -> dict:
     p = await load(chat)
     s, err = await _price(symbol)
     if err:
         return {"error": err}
-    if amount <= 0:
+    if not isinstance(amount, (int, float)) or not math.isfinite(amount) or amount <= 0:
         return {"error": "Pick an amount above $0."}
     if amount > p["cash"] + 1e-9:
         return {"error": f"You have ${p['cash']:,.2f} of practice cash left. Pick a smaller amount or sell something."}
@@ -50,7 +51,7 @@ async def buy(chat: int, symbol: str, amount: float) -> dict:
     return {"ticker": t, "price": price, "units": units, "amount": amount, "cash": p["cash"]}
 
 
-async def sell(chat: int, symbol: str) -> dict:
+async def _sell(chat: int, symbol: str) -> dict:
     p = await load(chat)
     t = next((k for k in p["pos"] if k.upper() == symbol.upper()), None)
     if not t:
@@ -78,3 +79,20 @@ async def view(chat: int) -> dict:
     rows.sort(key=lambda r: -(r["value"] or 0))
     return {"cash": p["cash"], "rows": rows, "total": total, "pnl": total - START,
             "pnl_pct": (total - START) / START * 100}
+
+
+async def buy(chat: int, symbol: str, amount: float) -> dict:
+    """Serialized per chat: rapid taps fill one after another, none are lost."""
+    try:
+        async with store.lock(f"lock:paper:{chat}"):
+            return await _buy(chat, symbol, amount)
+    except store.Busy:
+        return {"error": "Still filling your last practice trade. Tap again in a second."}
+
+
+async def sell(chat: int, symbol: str) -> dict:
+    try:
+        async with store.lock(f"lock:paper:{chat}"):
+            return await _sell(chat, symbol)
+    except store.Busy:
+        return {"error": "Still filling your last practice trade. Tap again in a second."}

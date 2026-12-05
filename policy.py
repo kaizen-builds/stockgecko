@@ -24,6 +24,22 @@ async def check(chat: int, usd: float) -> str | None:
     return None
 
 
-async def record(chat: int, usd: float) -> None:
+async def reserve(chat: int, usd: float) -> str | None:
+    """Atomically count this order against today's limit. None if it fits, else the reason.
+    Two taps at once can't both squeeze under the limit."""
+    p = await store.get(f"policy:{chat}") or {}
+    md = p.get("max_day", MAX_DAY)
     k = f"trades:{chat}:{_day()}"
-    await store.set(k, (await store.get(k) or 0) + usd, ttl=2 * 86400)
+    total = await store.incrbyfloat(k, usd, ttl=2 * 86400)
+    if total > md + 1e-9:
+        await store.incrbyfloat(k, -usd)
+        return f"That would pass your ${md:,.0f} daily limit (${total - usd:,.0f} used today)."
+    return None
+
+
+async def release(chat: int, usd: float) -> None:
+    await store.incrbyfloat(f"trades:{chat}:{_day()}", -usd)
+
+
+async def record(chat: int, usd: float) -> None:
+    await store.incrbyfloat(f"trades:{chat}:{_day()}", usd, ttl=2 * 86400)

@@ -352,7 +352,7 @@ async def _spl_balances(address: str) -> dict[str, float]:
                 [address, {"programId": program}, {"encoding": "jsonParsed"}],
             )
         except Exception as e:
-            errors.append(f"{program[:6]}…: {e}")
+            errors.append(f"{program[:6]}…: {type(e).__name__}")
             continue
         for acc in (result or {}).get("value") or []:
             info = (((acc.get("account") or {}).get("data") or {}).get("parsed") or {}).get("info") or {}
@@ -384,7 +384,8 @@ async def portfolio(address: str) -> dict:
         status = getattr(getattr(e, "response", None), "status_code", None)
         if status == 429 or "429" in str(e):
             return _out({"error": "Solana RPC is rate-limiting right now. Try again in a moment."})
-        return _out({"error": f"Solana request failed: {e}"})
+        logging.warning("portfolio rpc failed: %s", type(e).__name__)  # never echo the URL: it can hold an API key
+        return _out({"error": "I couldn't read that wallet from Solana right now. Try again in a moment."})
     mint_map = await cg.universe_mint_map()
     holdings, ignored = [], 0
     for mint, units in bals.items():

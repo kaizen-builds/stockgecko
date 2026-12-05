@@ -13,7 +13,9 @@ import store
 
 UNIVERSE_TTL = 90  # seconds; shared across all users
 MINT_TTL = 86400
-RETRY_BACKOFF = (5, 15)  # seconds, after a 429
+RETRY_BACKOFF = (3,)  # seconds, after a 429; one short retry, never a long stall
+REQ_TIMEOUT = 8  # seconds per CoinGecko call
+REFRESH_DEADLINE = 12  # seconds for a whole universe refresh before cached data is served
 STALE_RETRY_AFTER = 30  # don't re-hit the API immediately after a failed refresh
 MINT_CACHE_PATH = Path("/tmp/mint_cache.json") if os.getenv("VERCEL") else Path(__file__).with_name("mint_cache.json")
 
@@ -137,16 +139,18 @@ def stale_note() -> str | None:
 
 
 async def _request(path: str, params: dict, backoffs: tuple[int, ...] = RETRY_BACKOFF,
-                   timeout: float = 20):
+                   timeout: float = REQ_TIMEOUT):
     """GET with a cooldown and longer 429 backoff. Raises on failure."""
     global _client, _cooldown_until
     _fresh_loop()
     now = time.time()
     if now < _cooldown_until:
+        if _cooldown_until - now > 2:  # rate-limited: fail fast so callers serve cached data
+            raise RuntimeError("CoinGecko cooldown")
         await asyncio.sleep(_cooldown_until - now)
     base, headers = _config()
     if _client is None:
-        _client = httpx.AsyncClient(timeout=20)
+        _client = httpx.AsyncClient(timeout=httpx.Timeout(REQ_TIMEOUT, connect=4))
     r = await _client.get(base + path, params=params, headers=headers, timeout=timeout)
     if r.status_code != 429:
         r.raise_for_status()
@@ -164,7 +168,7 @@ async def _request(path: str, params: dict, backoffs: tuple[int, ...] = RETRY_BA
 
 async def _get(path: str, params: dict | None = None, ttl: int = 60,
                stale_ok: bool = True, backoffs: tuple[int, ...] | None = None,
-               timeout: float = 20):
+               timeout: float = REQ_TIMEOUT):
     params = params or {}
     ck = (path, tuple(sorted(params.items())))
     now = time.time()
@@ -176,7 +180,7 @@ async def _get(path: str, params: dict | None = None, ttl: int = 60,
 
     async def once():
         waits = backoffs if backoffs is not None else (
-            (RETRY_BACKOFF[0],) if (stale_ok and hit) else RETRY_BACKOFF
+            () if (stale_ok and hit) else RETRY_BACKOFF
         )
         try:
             data = await _request(path, params, waits, timeout=timeout)
@@ -276,7 +280,7 @@ def _adopt(snap: dict, stale: bool = False) -> None:
 
 async def _refresh_universe() -> list[dict]:
     global _uni_data, _uni_fetched_at, _uni_served_stale, _uni_retry_after
-    backoffs = (RETRY_BACKOFF[0],) if _uni_data else RETRY_BACKOFF
+    backoffs = () if _uni_data else RETRY_BACKOFF
     try:
         best: dict[str, dict] = {}
         for cat in _categories():
@@ -323,6 +327,7 @@ async def universe() -> list[dict]:
     Concurrent callers share one in-flight refresh. If CoinGecko 429s or fails
     and a previous snapshot exists, that snapshot is served (see stale_note()).
     """
+    global _uni_served_stale
     now = time.time()
     if _uni_data is not None and now < _uni_retry_after:
         return _copy_uni()
@@ -338,9 +343,14 @@ async def universe() -> list[dict]:
         if snap and now - snap["ts"] < UNIVERSE_TTL:
             _adopt(snap)
             return _copy_uni()
+        if snap and _uni_data is None:
+            _adopt(snap, stale=True)  # anything cached means no backoff waits below
         try:
-            return await _refresh_universe()
+            return await asyncio.wait_for(_refresh_universe(), REFRESH_DEADLINE)
         except Exception:
+            if _uni_data is not None:
+                _uni_served_stale = True
+                return _copy_uni()
             if snap:  # CoinGecko failed on a cold instance: serve the shared snapshot as stale
                 _adopt(snap, stale=True)
                 return _copy_uni()
@@ -361,6 +371,13 @@ async def find(query: str) -> dict | None:
         if tier:
             return max(tier, key=lambda s: s["market_cap_usd"] or 0)
     return None
+
+
+async def exact(query: str) -> dict | None:
+    """Exact ticker only (case-insensitive). Used wherever money moves: no guessing NKE from 'N'."""
+    q = (query or "").strip().lstrip("$").upper()
+    hits = [s for s in await universe() if s["ticker"].upper() == q] if q else []
+    return max(hits, key=lambda s: s["market_cap_usd"] or 0) if hits else None
 
 
 async def suggest(query: str) -> str | None:
@@ -436,7 +453,7 @@ async def universe_mint_map() -> dict[str, dict]:
     if missing:
         try:
             rows = await _get("/coins/list", {"include_platform": "true"},
-                              ttl=MINT_TTL, stale_ok=True, timeout=60)
+                              ttl=MINT_TTL, stale_ok=True, timeout=25)
             by_id = {r.get("id"): r for r in rows if r.get("id") in ids}
             ts = time.time()
             for s in uni:
