@@ -9,6 +9,7 @@ import time
 import secrets
 
 import alerts
+import paper
 import card
 import coingecko  # loads .env
 import policy
@@ -29,6 +30,7 @@ HELP_CORE = (
     "/top [24h|7d|30d] — top movers\n"
     "/stock TICKER — price, changes, market cap\n"
     "/research TICKER — smart research + a suggested alert\n"
+    "/practice — trade with pretend $1,000 at live prices\n"
     "/why TICKER — stock-specific or sector-wide?\n"
     "/basket T1 T2 [usd] — a mix, with swap links\n"
     "/buy TICKER [usd] — buy with one confirm"
@@ -74,6 +76,7 @@ BOT_COMMANDS = [
     ("research", "Smart research on a stock"),
     ("stock", "Price card for a stock"),
     ("buy", "Buy in a few taps"),
+    ("practice", "Practice with pretend $1,000"),
     ("portfolio", "Your tokenized stocks"),
     ("watch", "Alert me on a big move"),
     ("target", "Alert me at a price"),
@@ -222,7 +225,7 @@ async def reply_stock(arg: str = "", fresh: bool = False):
     if (s.get("volume_24h_usd") or 0) < tools.VOL_FLOOR:
         lines.append("⚠️ Thin trading: this price may not be reliable.")
     kb = [[("🔄 Refresh", f"stk:{t}:r"), ("🧠 Research", f"rsc:{t}"), ("💸 Buy", f"buy:{t}:10")],
-          [("⚖️ Compare", f"cmp:{t}"), ("👁 Watch", f"wat:{t}")]]
+          [("⚖️ Compare", f"cmp:{t}"), ("👁 Watch", f"wat:{t}"), ("🎮 Practice", f"pbuy:{t}")]]
     return _ok("\n".join(lines) + _foot(), kb)
 
 
@@ -249,7 +252,7 @@ async def reply_research(arg: str = ""):
     lines += ["", f"Suggested: alert me {sg['label']} ({sg['dir']} {usd(sg['level'])})", NFA]
     lvl = f"{sg['level']:g}"
     kb = [[(f"🔔 Set that alert", f"rst:{t}:{sg['dir'][0]}:{lvl}")],
-          [("📊 Card", f"stk:{t}"), ("💸 Buy", f"buy:{t}:10")]]
+          [("📊 Card", f"stk:{t}"), ("🎮 Practice", f"pbuy:{t}"), ("💸 Buy", f"buy:{t}:10")]]
     return _ok("\n".join(lines) + _foot(), kb)
 
 
@@ -376,6 +379,71 @@ async def reply_buy(arg: str, chat: int):
     if amt not in (5, 10, 25):  # a custom amount typed earlier
         rows.insert(0, [(f"✅ Buy {usd(amt)}", f"cfm:{t}:{amt:g}")])
     return _ok("\n".join(lines) + _foot(), rows)
+
+
+async def reply_practice(arg: str, chat: int):
+    """Practice mode: pretend $1,000, instant fills at the CoinGecko price. No wallet, no real money."""
+    toks = arg.replace(",", " ").split()
+    if toks and toks[0].lower() not in ("buy", "sell", "reset"):
+        toks = ["buy"] + toks  # "practice NVDA 50" means a practice buy
+    try:
+        if toks and toks[0].lower() == "buy":
+            if len(toks) < 2:
+                title, kb = await picker("🎮 Pick a stock to practice-buy.", "pbuy")
+                return _ok(title, kb)
+            amt = _num(toks[2].lstrip("$")) if len(toks) > 2 else None
+            if not amt:
+                return await practice_amounts(toks[1])
+            r = await paper.buy(chat, toks[1], amt)
+            if "error" in r:
+                return _ok("🎮 " + r["error"], [[("🎮 My practice", "go:prac")]])
+            return _ok(f"🎮 ‹b›Practice buy filled‹/b›\n{usd(r['amount'])} of {r['ticker']} at {usd(r['price'])}"
+                       f" = {_fmt_units(r['units'])} {r['ticker']}\nPractice cash left: {usd(r['cash'])}\n"
+                       "Filled at the CoinGecko price. No real money moved." + _foot(),
+                       [[("🎮 My practice", "go:prac"), (f"➕ More {r['ticker']}", f"pbuy:{r['ticker']}")],
+                        [("🧠 Research it", f"rsc:{r['ticker']}"), ("💸 Buy for real", f"buy:{r['ticker']}:10")]])
+        if toks and toks[0].lower() == "sell" and len(toks) > 1:
+            r = await paper.sell(chat, toks[1])
+            if "error" in r:
+                return _ok("🎮 " + r["error"], [[("🎮 My practice", "go:prac")]])
+            face = "🟢" if r["pnl"] >= 0 else "🔴"
+            return _ok(f"🎮 ‹b›Practice sell filled‹/b›\nSold all {r['ticker']} at {usd(r['price'])} for {usd(r['value'])}\n"
+                       f"{face} Result: {'+' if r['pnl'] >= 0 else '-'}{usd(abs(r['pnl']))}\nPractice cash: {usd(r['cash'])}" + _foot(),
+                       [[("🎮 My practice", "go:prac")]])
+        if toks and toks[0].lower() == "reset":
+            await paper.reset(chat)
+            return _ok(f"🎮 Practice reset. You have {usd(paper.START)} of pretend cash again.",
+                       [[("🎮 Practice-buy a stock", "pbuy:")]])
+        v = await paper.view(chat)
+    except Exception:
+        logging.exception("practice failed")
+        return _ok(NO_STORE)
+    face = "🟢" if v["pnl"] >= 0 else "🔴"
+    lines = ["🎮 ‹b›Practice portfolio‹/b› (pretend money)",
+             f"Total {usd(v['total'])} · {face} {'+' if v['pnl'] >= 0 else '-'}{usd(abs(v['pnl']))} ({pct(v['pnl_pct'])}) since start",
+             f"Cash {usd(v['cash'])}"]
+    if v["rows"]:
+        lines.append("")
+        for r in v["rows"]:
+            pl = "" if r["pnl"] is None else f" · {'🟢 +' if r['pnl'] >= 0 else '🔴 -'}{usd(abs(r['pnl']))}"
+            lines.append(f"{r['ticker']}  {usd(r['value']) if r['value'] is not None else 'n/a'}{pl}")
+    else:
+        lines += ["", f"You start with {usd(paper.START)} of pretend cash. Buy any stock in one tap, at live CoinGecko prices, "
+                      "and see how you'd do. No wallet needed."]
+    kb = [[("🎮 Practice-buy a stock", "pbuy:")]]
+    sells = [(f"Sell {r['ticker']}", f"ps:{r['ticker']}") for r in v["rows"][:6]]
+    kb += [sells[i:i + 3] for i in range(0, len(sells), 3)]
+    kb.append([("🔁 Reset", "prst"), ("🏠 Menu", "menu:home")])
+    return _ok("\n".join(lines) + _foot(), kb)
+
+
+async def practice_amounts(symbol: str):
+    s = await coingecko.find(symbol)
+    if not s:
+        return _ok(f"I don't know {symbol.upper()}.")
+    t = s["ticker"]
+    return _ok(f"🎮 Practice-buy {t} at {usd(s['price_usd'])}. How much pretend cash?",
+               [[(f"${a}", f"pb:{t}:{a}") for a in (10, 50, 100, 250)], [("🎮 My practice", "go:prac")]])
 
 
 async def reply_log(arg: str, chat: int):
@@ -634,7 +702,7 @@ async def reply_connect(arg: str, chat: int):
                [[("🔗 Open wallet page", f"{APP_URL}/connect.html?t={tok}")]])
 
 
-CHAT_HANDLERS = {"portfolio": reply_portfolio_chat, "log": reply_log, "buy": reply_buy, "trade": reply_buy, "connect": reply_connect, "subscribe": reply_subscribe, "unsubscribe": reply_unsubscribe, "watch": reply_watch, "target": reply_target, "alerts": reply_alerts,
+CHAT_HANDLERS = {"practice": reply_practice, "paper": reply_practice, "portfolio": reply_portfolio_chat, "log": reply_log, "buy": reply_buy, "trade": reply_buy, "connect": reply_connect, "subscribe": reply_subscribe, "unsubscribe": reply_unsubscribe, "watch": reply_watch, "target": reply_target, "alerts": reply_alerts,
                  "unwatch": reply_unwatch, "stop": reply_stop}
 
 
@@ -697,7 +765,7 @@ async def start_view(chat: int):
           [("💸 Buy", "go:trade"), ("👛 Portfolio", "menu:portfolio")],
           [("🔔 Alerts", "menu:alerts"), ("☀️ Daily brief", "go:sub")],
           [("🧺 Baskets", "menu:baskets"), ("🔗 Wallet", "menu:connect")],
-          [("💬 How's NVDA?", "stk:NVDA"), ("🔥 Top this week", "top:7d")]]
+          [("💬 How's NVDA?", "stk:NVDA"), ("🎮 Practice $1,000", "go:prac")]]
     return text, kb
 
 
@@ -747,6 +815,20 @@ async def route(data: str, chat: int):
             r = await reply_stock(sym, fresh=(fl == "r"))
         elif k == "why" and rest:
             r = await reply_why(rest)
+        elif data == "go:prac":
+            r = await reply_practice("", chat)
+        elif k == "pbuy":
+            r = await (practice_amounts(rest) if rest else reply_practice("buy", chat))
+        elif k == "pb" and rest.count(":") == 1:
+            t_, a_ = rest.split(":")
+            r = await reply_practice(f"buy {t_} {a_}", chat)
+        elif k == "ps" and rest:
+            r = await reply_practice(f"sell {rest}", chat)
+        elif data == "prst":
+            r = _ok("🎮 Reset practice? Your pretend positions are cleared and cash goes back to $1,000.",
+                    [[("Yes, reset", "prst:y"), ("Cancel", "go:prac")]])
+        elif data == "prst:y":
+            r = await reply_practice("reset", chat)
         elif k == "rsc":
             r = await reply_research(rest)
         elif k == "rst" and rest.count(":") == 2:
@@ -870,6 +952,9 @@ async def fast_route(text: str):
     m = re.match(r"^(?:watch|follow)\s+\$?([a-z]{1,6})(?:\s+-?(\d+(?:\.\d+)?)%?)?$", t)
     if m and await coingecko.find(m.group(1)):
         return "watch", f"{m.group(1).upper()} {m.group(2) or ''}".strip()
+    m = re.match(r"^(?:practice|paper)(?: (buy|sell))? ?\$?([a-z0-9.]{0,12}) ?\$?(\d+(?:\.\d+)?)?$", t)
+    if m:
+        return "practice", " ".join(x for x in m.groups() if x)
     if t.startswith("buy "):
         toks = [x.lstrip("$") for x in t[4:].replace("of ", " ").split()]
         sym = next((x for x in toks if x.isalpha() and len(x) <= 6), None)
