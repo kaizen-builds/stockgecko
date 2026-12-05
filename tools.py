@@ -322,8 +322,8 @@ async def _rpc(method: str, params: list):
     url = _rpc_url()
     payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
     last = None
-    async with httpx.AsyncClient(timeout=30) as c:
-        for i, wait in enumerate((0, 2, 5)):
+    async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=4)) as c:  # a hung RPC can't stall a reply
+        for i, wait in enumerate((0, 1.5)):
             if wait:
                 await asyncio.sleep(wait)
             r = await c.post(url, json=payload)

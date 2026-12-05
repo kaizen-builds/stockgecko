@@ -1,5 +1,7 @@
 """Natural-language layer. Serv (OpenAI-compatible, via httpx) if SERV_API_KEY is set,
 else Anthropic if ANTHROPIC_API_KEY is set, else a pointer to the slash commands."""
+import asyncio
+import contextvars
 import json
 import logging
 import os
@@ -88,7 +90,13 @@ async def _remember(uid: int, hist: list, user: str, reply: str) -> None:
 EMPTY = "I couldn't put that into words. Try /stock NVDA or /help."
 
 
+_USED = contextvars.ContextVar("tools_used", default=None)  # list: one entry per tool result this turn
+
+
 def _strip(result: dict, buttons: list) -> dict:
+    used = _USED.get()
+    if used is not None and "error" not in result:
+        used.append(1)
     b = result.pop("buttons", None)
     if b:
         buttons.extend(tuple(x) for x in b)
@@ -259,10 +267,13 @@ async def ask(user_id: int, text: str) -> tuple[str, list, bytes | None]:
     buttons: list = []
     photos: list = []
     hist, reply = await _load(user_id), None
+    used: list = []
+    _USED.set(used)
+    text = text[:1000]  # a pasted essay doesn't need to reach the model whole
     for fn, k, tries in ((_ask_serv, serv, 2), (_ask_anthropic, ant, 1)):
         for _ in range(tries if k else 0):
             try:
-                reply = await fn(k, hist, text, buttons, photos)
+                reply = await asyncio.wait_for(fn(k, hist, text, buttons, photos), 25)
                 break
             except Exception as e:
                 logging.warning("agent %s failed: %s", fn.__name__, e)
@@ -282,7 +293,7 @@ async def ask(user_id: int, text: str) -> tuple[str, list, bytes | None]:
     note = _cg.stale_note()
     if note and note.lower() not in reply.lower():
         reply += "\n" + note
-    if any(ch.isdigit() for ch in reply):  # source line only when the reply shows market numbers
+    if used and any(ch.isdigit() for ch in reply):  # source line only on replies built from CoinGecko tool data
         reply += "\n\n" + _cg.footer()
     photo = photos[-1] if photos else None
     logging.info("agent.ask reply_len=%s buttons=%s photo=%s",

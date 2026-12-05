@@ -331,6 +331,8 @@ async def reply_basket(arg: str = ""):
     if amount is not None and amount <= 0:
         return _ok("Pick an amount above $0, e.g. /basket NVDA TSLA AAPL 30")
     dupes = sorted({x.upper() for x in toks if [y.upper() for y in toks].count(x.upper()) > 1})
+    if len(toks) > 10:
+        return _ok("A basket holds up to 10 stocks. Try /basket NVDA TSLA AAPL 30")
     b = await tools.build_basket(toks, None, amount)
     if "error" in b:
         return _ok("I don't know any of those stocks. Try /basket NVDA TSLA AAPL 30" if b["error"] == "no known stocks in basket"
@@ -470,7 +472,7 @@ async def reply_practice(arg: str, chat: int):
         v = await paper.view(chat)
     except Exception:
         logging.exception("practice failed")
-        return _ok(NO_STORE)
+        return _ok("Practice isn't available right now. Try again in a moment.", [[("🎮 My practice", "go:prac")]])
     face = "🟢" if v["pnl"] >= 0 else "🔴"
     lines = ["🎮 ‹b›Practice portfolio‹/b› (pretend money)",
              f"Total ${v['total']:,.2f} · {face} {_cash(v['pnl'])} ({pct(v['pnl_pct'])}) since start",
@@ -814,8 +816,18 @@ def take_amount(toks):
     return (v, t[:-1]) if v and v > 0 else (None, list(toks))
 
 
+PRIVATE_ONLY = {"practice", "paper", "portfolio", "log", "buy", "trade", "connect"}
+PRIVATE_MSG = "🔒 Wallets, buys and practice are personal, so they only work in a private chat with me."
+
+
+def _private_btn():
+    return [[("💬 Open a private chat", f"https://t.me/{BOT_USERNAME}")]] if BOT_USERNAME else []
+
+
 async def run(name: str, arg: str, chat: int):
     """Normalize amounts, remember last_amount, offer 'Did you mean X?' before a handler runs."""
+    if chat < 0 and name in PRIVATE_ONLY:  # negative ids are groups: they share one chat id
+        return _ok(PRIVATE_MSG, _private_btn())
     if name in ("trade", "basket"):
         amt, rest = take_amount(arg.replace(",", " ").split())
         try:
@@ -889,6 +901,9 @@ async def picker(title: str, pre: str, tail: str = ""):
 async def route(data: str, chat: int):
     """callback_data -> (text, buttons) to edit in place, or None if unknown (stale)."""
     k, _, rest = data.partition(":")
+    if chat < 0 and (k in ("buy", "cfm", "amt", "tbuy", "tb", "pbuy", "pb", "ps", "psq", "prst", "pf", "disc")
+                     or data in ("go:prac", "go:trade", "go:connect", "menu:connect", "menu:portfolio", "go:log")):
+        return PRIVATE_MSG, _private_btn()
     if data == "menu:home":
         return await start_view(chat)
     if data == "help:more":
@@ -1040,7 +1055,7 @@ async def set_commands(bot) -> None:
 _PERIOD_WORDS = (("month", "30d"), ("30d", "30d"), ("week", "7d"), ("7d", "7d"))
 
 
-COMMON_WORDS = {"now", "app", "hi", "hey", "hello", "ok", "okay", "yes", "no", "all", "are", "fun", "love", "go", "help",
+COMMON_WORDS = {"pm", "am", "ma", "hd", "c", "u", "k", "now", "app", "hi", "hey", "hello", "ok", "okay", "yes", "no", "all", "are", "fun", "love", "go", "help",
                 "menu", "thanks", "thank", "cool", "nice", "good", "bad", "wow", "lol", "what", "why", "how", "when",
                 "who", "buy", "sell", "top", "news", "hold", "cash", "free", "money", "big", "hot", "new", "best"}
 
@@ -1054,7 +1069,7 @@ async def fast_route(text: str):
         return "top", next((p for w, p in _PERIOD_WORDS if w in t), "24h")
     bare = re.match(r"^(\$)?([a-z]{1,6})$", t)
     if bare:  # one word: only an exact ticker, and never a common word unless written as $TICKER
-        if not bare.group(1) and bare.group(2) in COMMON_WORDS:
+        if not bare.group(1) and (bare.group(2) in COMMON_WORDS or len(bare.group(2)) < 2):
             return None
         s = await coingecko.exact(bare.group(2))
         return ("stock", s["ticker"]) if s else None
@@ -1121,7 +1136,7 @@ async def handle_plain_text(user_id: int, text: str) -> tuple[str, list, bytes |
     import agent
     photo = None
     try:
-        reply, buttons, photo = await agent.ask(user_id, text)
+        reply, buttons, photo = await asyncio.wait_for(agent.ask(user_id, text), 50)
     except Exception:
         logging.exception("agent path raised")
         reply, buttons, photo = agent.FAIL, [], None
@@ -1157,6 +1172,8 @@ def build_dispatcher():
         if not (text or "").strip():
             logging.warning("send() got empty text; using fallback")
             text, buttons, reply = ERR, None, None
+        if len(text) > 3800:  # Telegram's limit is 4096 after formatting
+            text = text[:3800].rsplit("\n", 1)[0] + "\n…"
         if reply:
             kb = ReplyKeyboardMarkup(
                 keyboard=[[KeyboardButton(text=label)] for label in reply],
@@ -1184,7 +1201,11 @@ def build_dispatcher():
                 await m.answer(fmt(text), reply_markup=kb, link_preview_options=nopreview)
             except Exception:
                 logging.exception("send failed (len=%s)", len(text or ""))
-                await m.answer(fmt(ERR), link_preview_options=nopreview)
+                try:  # formatting problem: send the same words as plain text
+                    plain = re.sub(r"‹/?(b|pre)›", "", text)
+                    await m.answer("🦎 StockGecko\n" + plain, reply_markup=kb, parse_mode=None, link_preview_options=nopreview)
+                except Exception:
+                    await m.answer(fmt(ERR), link_preview_options=nopreview)
         if photo:
             try:
                 await m.answer_photo(
@@ -1297,7 +1318,8 @@ def build_dispatcher():
                            reply_markup=kbd([[("❓ Help", "help:more"), ("🏠 Menu", "menu:home")]]))
             return
         asyncio.ensure_future(typing(m))
-        (text, buttons, photo), ph = await slow(m, handle_plain_text(m.from_user.id, m.text))
+        who = m.chat.id if m.chat.id < 0 else m.from_user.id  # groups share one id, so group rules apply
+        (text, buttons, photo), ph = await slow(m, handle_plain_text(who, m.text[:4000]))
         await send(m, text, buttons, photo=photo, ph=ph)
 
     @dp.errors()

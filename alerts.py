@@ -145,26 +145,38 @@ def build_brief(uni: list, watch: dict) -> tuple[str, list] | None:
 
 
 async def _brief_job(bot, sb, uni: list) -> str:
+    import asyncio
+    from datetime import timedelta
     now = datetime.now(timezone.utc)
-    day, sent, subs = now.strftime("%Y%m%d"), 0, await store.hgetall("sub:daily")
-    slot = now.hour * 60 + (30 if now.minute >= 30 else 0)
-    for raw, hour in subs.items():
+    subs = await store.hgetall("sub:daily")
+    now_min = now.hour * 60 + now.minute
+    gate, sent = asyncio.Semaphore(10), []
+
+    async def one(raw, hour):
         chat = int(raw)
-        try:
-            m = hour["m"] if isinstance(hour, dict) else int(hour) * 60  # older entries stored a UTC hour
-            if m != slot or await store.get(f"brief:{chat}:{day}"):
-                continue
-            b = build_brief(uni, await store.hgetall(f"watch:{chat}"))
-            if b:
+        async with gate:
+            try:
+                m = hour["m"] if isinstance(hour, dict) else int(hour) * 60  # older entries stored a UTC hour
+                late = (now_min - m) % 1440  # minutes since this user's slot
+                if late >= 180:  # due within the last 3 hours: a delayed or skipped cron run still delivers
+                    return
+                day = (now - timedelta(minutes=late)).strftime("%Y%m%d")  # the date of the slot, not of this run
+                if await store._cmd("SET", f"brief:{chat}:{day}", "1", "NX", "EX", 36 * 3600) != "OK":
+                    return  # already sent for this slot
+                b = build_brief(uni, await store.hgetall(f"watch:{chat}"))
+                if not b:
+                    await store.delete(f"brief:{chat}:{day}")  # not enough data now: the next run tries again
+                    return
                 await bot.send_message(chat, sb.fmt(b[0]), reply_markup=sb.kbd(b[1]))
-                await store.set(f"brief:{chat}:{day}", 1, ttl=20 * 3600)  # one per day, so a retry run is safe
-                sent += 1
-        except Exception as e:
-            if type(e).__name__ == "TelegramForbiddenError":
-                await store.hdel("sub:daily", raw)
-            else:
-                logging.exception("brief failed for chat %s", chat)
-    return f"brief: subs={len(subs)} sent={sent}"
+                sent.append(chat)
+            except Exception as e:
+                if type(e).__name__ == "TelegramForbiddenError":
+                    await store.hdel("sub:daily", raw)
+                else:
+                    logging.exception("brief failed for chat %s", chat)
+
+    await asyncio.gather(*(one(r, h) for r, h in subs.items()))
+    return f"brief: subs={len(subs)} sent={len(sent)}"
 
 
 async def recheck_pending(bot) -> int:

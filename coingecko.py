@@ -220,6 +220,7 @@ def _normalize(row: dict) -> dict:
         "change_30d_pct": row.get("price_change_percentage_30d_in_currency"),
         "last_updated": row.get("last_updated"),
         "coingecko_url": f"https://www.coingecko.com/en/coins/{row['id']}",
+        "spark": _eight((row.get("sparkline_in_7d") or {}).get("price")),
     }
 
 
@@ -232,7 +233,10 @@ def _eight(pts) -> list | None:
 
 
 async def sparkline(coin_id: str) -> list | None:
-    """7d sparkline (8 points) for one coin, cached 5 min in Upstash."""
+    """7d sparkline (8 points). Comes with the shared universe call, so a card view costs no extra request."""
+    row = next((s for s in (_uni_data or []) if s["id"] == coin_id), None)
+    if row and row.get("spark"):
+        return row["spark"]
     try:
         v = await store.get(f"spark:{coin_id}")
         if v:
@@ -293,6 +297,7 @@ async def _refresh_universe() -> list[dict]:
                     "per_page": 250,
                     "page": 1,
                     "price_change_percentage": "24h,7d,30d",
+                    "sparkline": "true",  # every card's 7d chart comes from this one shared call
                 },
                 backoffs=backoffs,
             )
