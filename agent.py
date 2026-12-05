@@ -279,7 +279,8 @@ async def ask(user_id: int, text: str) -> tuple[str, list, bytes | None]:
     note = _cg.stale_note()
     if note and note.lower() not in reply.lower():
         reply += "\n" + note
-    reply += "\n\n" + _cg.footer()
+    if any(ch.isdigit() for ch in reply):  # source line only when the reply shows market numbers
+        reply += "\n\n" + _cg.footer()
     photo = photos[-1] if photos else None
     logging.info("agent.ask reply_len=%s buttons=%s photo=%s",
                  len(reply), len(buttons), 0 if not photo else len(photo))
