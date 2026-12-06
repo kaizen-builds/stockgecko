@@ -775,7 +775,7 @@ async def reply_portfolio_chat(arg: str, chat: int):
 
 
 HANDLERS = {"top": reply_top, "stock": reply_stock, "why": reply_why, "basket": reply_basket, "research": reply_research, "premium": reply_premium,
-            "price": reply_stock, "quote": reply_stock, "privacy": reply_privacy}  # people try /price NVDA first
+            "price": reply_stock, "quote": reply_stock}  # people try /price NVDA first
 
 NO_STORE = "I can't reach my storage right now, so I couldn't do that. Try again in a moment."
 
@@ -864,6 +864,9 @@ async def reply_privacy(arg: str = ""):
     return _ok("🔐 I never hold your keys, seed phrase or funds. I store your alerts, practice portfolio, linked wallet "
                "address and trade log so the bot works, and you can delete all of it with /forget.",
                [[("📄 Read the privacy policy", f"{APP_URL}/privacy.html")]])
+
+
+HANDLERS["privacy"] = reply_privacy
 
 
 async def reply_forget(arg: str, chat: int):
