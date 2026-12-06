@@ -112,8 +112,9 @@ async def _build(oid: str, pubkey: str) -> dict:
     if await store.incrbyfloat(f"built:{oid}", 1, ttl=600) > 3:
         raise Refused("This order was opened too many times. Start a new one in the bot.")
     if pubkey != o["wallet"]:
-        raise Refused(f"This order is for wallet {o['wallet'][:4]}…{o['wallet'][-4:]}, but a different wallet opened it. "
-                      "Open it with that wallet, or relink in the bot.")
+        p = pubkey or "?"
+        raise Refused(f"This order is for wallet {o['wallet'][:4]}…{o['wallet'][-4:]}, but wallet {p[:4]}…{p[-4:]} opened it. "
+                      "Switch to the first wallet, or relink in the bot and start a new buy.")
     if (await store.get(f"policy:{o['chat']}") or {}).get("paused"):
         raise Refused("Trading is paused. Send /resume in the bot.")
     fees, funds = await _fees(o), await _funds(o)
@@ -153,9 +154,14 @@ def bought(tx: dict | None, wallet: str, mint: str, min_raw: int = 1) -> bool:
     if signer != wallet:
         return False
 
+    def raw(r):
+        try:
+            return int(float(((r.get("uiTokenAmount") or {}).get("amount")) or 0))
+        except (TypeError, ValueError):
+            return 0
+
     def held(rows):
-        return sum(int(((r.get("uiTokenAmount") or {}).get("amount")) or 0) for r in rows or []
-                   if r.get("owner") == wallet and r.get("mint") == mint)
+        return sum(raw(r) for r in rows or [] if r.get("owner") == wallet and r.get("mint") == mint)
     meta = tx.get("meta") or {}
     return held(meta.get("postTokenBalances")) - held(meta.get("preTokenBalances")) >= max(1, int(min_raw or 1))
 

@@ -1,21 +1,26 @@
-"""One event loop per warm serverless instance, so HTTPS connections (Redis, Solana, CoinGecko) are reused
-across requests instead of being rebuilt for every message."""
+"""One event loop per thread in a warm serverless instance, so HTTPS connections (Redis, Solana, CoinGecko) are
+reused across requests instead of being rebuilt for every message. Per thread, so two requests at once each get
+their own loop and never collide."""
 import asyncio
+import threading
 
-_loop: asyncio.AbstractEventLoop | None = None
+_local = threading.local()
 
 
 def run(coro):
-    global _loop
-    if _loop is None or _loop.is_closed():
-        _loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(_loop)
-    return _loop.run_until_complete(coro)
+    loop = getattr(_local, "loop", None)
+    if loop is None or loop.is_closed():
+        loop = asyncio.new_event_loop()
+        _local.loop = loop
+    asyncio.set_event_loop(loop)
+    return loop.run_until_complete(coro)
 
 
 def client(holder: dict, factory):
-    """A shared client tied to the current loop: reused while the loop lives, rebuilt if it changes."""
+    """A shared client for the current loop: reused while that loop lives, one per loop."""
     loop = asyncio.get_running_loop()
-    if holder.get("loop") is not loop or holder.get("c") is None:
-        holder["loop"], holder["c"] = loop, factory()
-    return holder["c"]
+    c = holder.get(id(loop))
+    if c is None or holder.get(("loop", id(loop))) is not loop:
+        c = holder[id(loop)] = factory()
+        holder[("loop", id(loop))] = loop
+    return c

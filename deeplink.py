@@ -75,11 +75,12 @@ def verify_session(session: str, pubkey: str) -> bool:
         if not isinstance(data, dict) or str(data.get("chain", "solana")).lower() != "solana":
             return False
         ts = data.get("timestamp")
-        if isinstance(ts, (int, float)):  # the approval must be fresh: an old session can't be replayed to link
-            import time
-            ts = ts / 1000 if ts > 1e11 else ts  # milliseconds or seconds
-            if abs(time.time() - ts) > 900:
-                return False
+        if not isinstance(ts, (int, float)):  # no timestamp, no proof it's fresh
+            return False
+        import time
+        ts = ts / 1000 if ts > 1e11 else ts  # milliseconds or seconds
+        if abs(time.time() - ts) > 900:  # the approval must be fresh: an old session can't be replayed to link
+            return False
         app = data.get("app_url")
         if app is None:
             return True
