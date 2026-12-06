@@ -178,7 +178,7 @@ Every screen that shows data ends with `Data: CoinGecko · HH:MM UTC` (plus `sto
 | Get the swap | Jupiter quote at 1.5% max slippage; the unsigned transaction is dry-run with `simulateTransaction` first |
 | Sign | In your wallet. Deeplink path: Phantom/Solflare `signTransaction`, then the bot broadcasts the signed bytes once |
 | Confirm | "Bought" only after `getTransaction` shows the transaction confirmed, signed by your wallet, and your balance of that stock up by at least the guaranteed minimum |
-| Late confirmations | Re-checked every 5 minutes for an hour, then reported either way |
+| Late confirmations | Checked for up to 20 s while you wait, then by the 5-minute cron. A swap Solana never saw after 3 minutes is reported as not sent, and your limit is freed |
 
 ---
 
