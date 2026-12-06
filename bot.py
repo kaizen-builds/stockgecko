@@ -253,14 +253,14 @@ async def reply_stock(arg: str = "", fresh: bool = False):
         lines.append(spark(pts) + "  7d")
     ag = age_line(s.get("last_updated"))
     lines.append(f"Mkt cap {big(s['market_cap_usd'])} · Vol {big(s['volume_24h_usd'])}" + (f" · {ag}" if ag else ""))
-    try:  # vs the real stock: CoinGecko token price against Pyth's Nasdaq/NYSE price
+    try:  # vs the real stock: CoinGecko token price against Finnhub's Nasdaq/NYSE price
         import reference
         pm = await asyncio.wait_for(reference.for_stock(s), 3)
     except Exception:
         pm = None
     if pm:
         when = "live" if pm["open"] else "last close"
-        lines.append(f"⚖️ Real {t} {usd(pm['price'])} ({when}, Pyth): " + (
+        lines.append(f"⚖️ Real {t} {usd(pm['price'])} ({when}, Finnhub): " + (
             f"token {pm['premium_pct']:+.2f}% {'premium' if pm['premium_pct'] >= 0 else 'discount'}" if pm["sane"]
             else "prices far apart, the token may not be 1 share"))
     if fresh and not go_:
@@ -286,7 +286,7 @@ async def reply_premium(arg: str = "", chat: int = 0):
             return _ok("No reference prices right now. Try again in a minute.")
         live = any(r["open"] for r in rows)
         lines = ["⚖️ ‹b›Token vs real stock‹/b>".replace("‹/b>", "‹/b›"),
-                 "xStock price (CoinGecko) against the real stock (Pyth). Biggest gaps first."
+                 "xStock price (CoinGecko) against the real stock (Finnhub). Biggest gaps first."
                  + ("" if live else "\nUS market closed: compared with the last close.")]
         for r in rows[:8]:
             lines.append(f"{'🟢' if r['premium_pct'] >= 0 else '🔴'} {r['ticker']}  {r['premium_pct']:+.2f}%  "
@@ -306,7 +306,7 @@ async def reply_premium(arg: str = "", chat: int = 0):
     when = "live" if pm["open"] else f"last close, {datetime.fromtimestamp(pm['ts'], timezone.utc):%a %H:%M} UTC"
     lines = [f"⚖️ ‹b›{t}: token vs real stock‹/b›",
              f"Token {usd(s['price_usd'])} (CoinGecko xStocks)",
-             f"Stock {usd(pm['price'])} ({when}, Pyth)"]
+             f"Stock {usd(pm['price'])} ({when}, Finnhub)"]
     if pm["sane"]:
         word = "premium" if pm["premium_pct"] >= 0 else "discount"
         lines.append(f"‹b›{pm['premium_pct']:+.2f}% {word}‹/b›: the token costs {'more' if pm['premium_pct'] >= 0 else 'less'} "

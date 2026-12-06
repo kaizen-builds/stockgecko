@@ -1,14 +1,15 @@
 """Reference prices for the real stocks behind xStocks, and the premium or discount of each token.
 
 xStock price: CoinGecko (the on-chain token market).
-Real stock price: Pyth's US equity feeds (Equity.US.<TICKER>/USD), free, no key. CoinGecko's own RWA guide says
-tokenized stocks need the underlying stock's price from a third-party provider, so this is that provider.
+Real stock price: Finnhub (free key, FINNHUB_API_KEY). CoinGecko's own RWA guide says tokenized stocks need the
+underlying stock's price from a third-party provider and names Finnhub.
 Every-issuer price: CoinGecko /rwas (all tokenized versions of one stock, e.g. xStocks, Ondo, Robinhood).
 No language model touches any of these numbers.
 """
 from __future__ import annotations
 
 import logging
+import os
 import time
 
 import httpx
@@ -17,8 +18,8 @@ import coingecko as cg
 import runloop
 import store
 
-HERMES = "https://hermes.pyth.network"
-STALE_REF = 15 * 60  # a Pyth price older than this means the US market is closed: it's the last close
+FINNHUB = "https://finnhub.io/api/v1"
+STALE_REF = 15 * 60  # a quote older than this means the US market is closed: it's the last close
 SANE = 25.0  # a premium beyond this is more likely a share-ratio difference than a real premium
 _HTTP: dict = {}
 last_error = ""  # why the last lookup failed, shown by /premium so problems are visible
@@ -28,60 +29,51 @@ def _client() -> httpx.AsyncClient:
     return runloop.client(_HTTP, lambda: httpx.AsyncClient(timeout=httpx.Timeout(6, connect=3)))
 
 
-async def _feed_id(ticker: str) -> str | None:
-    """Pyth feed id for Equity.US.<TICKER>/USD, cached a day ('' = none)."""
-    t = ticker.upper()  # universe tickers are already plain (NVDA, not NVDAx); NFLX must stay NFLX
-    k = f"pyth:id2:{t}"  # v2: never trust an empty answer cached by an earlier version
+async def _quote(ticker: str) -> dict | None:
+    """Real-stock quote from Finnhub, cached 60s in Redis so 20 stocks stay inside the free 60/min limit."""
+    global last_error
+    key = os.getenv("FINNHUB_API_KEY", "").strip()
+    if not key:
+        last_error = "FINNHUB_API_KEY isn't set"
+        return None
+    t = ticker.upper()
+    ck = f"ref:fh:{t}"
     try:
-        hit = await store.get(k)
-        if hit is not None:
-            return hit or None
+        hit = await store.get(ck)
+        if hit:
+            return hit
     except Exception:
-        hit = None
-    r = await _client().get(f"{HERMES}/v2/price_feeds", params={"query": t, "asset_type": "equity"})
-    r.raise_for_status()
-    fid = next((f["id"] for f in r.json() if (f.get("attributes") or {}).get("symbol") == f"Equity.US.{t}/USD"), "")
-    if fid:  # only cache hits: a miss is retried next time
-        try:
-            await store.set(k, fid, ttl=86400)
-        except Exception:
-            pass
-    else:
-        global last_error
-        last_error = f"no Pyth feed named Equity.US.{t}/USD"
-    return fid or None
+        pass
+    # the key goes in a header, never the URL, so it can't leak into logs or error messages
+    r = await _client().get(f"{FINNHUB}/quote", params={"symbol": t}, headers={"X-Finnhub-Token": key})
+    if r.status_code >= 400:
+        last_error = f"Finnhub: HTTP {r.status_code}"
+        return None
+    d = r.json() or {}
+    price, ts = d.get("c"), d.get("t")
+    if not isinstance(price, (int, float)) or price <= 0 or not ts:
+        last_error = f"Finnhub has no quote for {t}"
+        return None
+    q = {"price": float(price), "ts": int(ts), "open": time.time() - int(ts) < STALE_REF}
+    try:
+        await store.set(ck, q, ttl=60)
+    except Exception:
+        pass
+    return q
 
 
 async def real_prices(tickers: list[str]) -> dict[str, dict]:
-    """{TICKER: {"price", "ts", "open"}} from Pyth, one batched request. Missing tickers are left out."""
-    ids = {}
+    """{TICKER: {"price", "ts", "open"}}. Missing tickers are left out."""
+    out = {}
     for t in tickers:
         try:
-            fid = await _feed_id(t)
-        except Exception:
-            logging.warning("pyth id lookup failed for %s", t, exc_info=True)
-            fid = None
-        if fid:
-            ids[fid.lower().removeprefix("0x")] = t
-    if not ids:
-        return {}
-    global last_error
-    r = await _client().get(f"{HERMES}/v2/updates/price/latest",
-                            params=[("ids[]", i) for i in ids] + [("parsed", "true")])
-    if r.status_code >= 400:
-        last_error = f"Pyth price request: HTTP {r.status_code} {r.text[:120]}"
-    r.raise_for_status()
-    out = {}
-    for p in r.json().get("parsed") or []:
-        t = ids.get(str(p.get("id", "")).lower().removeprefix("0x"))
-        pr = p.get("price") or {}
-        try:
-            price = int(pr["price"]) * 10 ** int(pr["expo"])
-            ts = int(pr["publish_time"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        if t and price > 0:
-            out[t] = {"price": price, "ts": ts, "open": time.time() - ts < STALE_REF}
+            q = await _quote(t)
+        except Exception as e:
+            global last_error
+            last_error = f"Finnhub: {type(e).__name__}"  # type only: no URL in the message
+            q = None
+        if q:
+            out[t.upper()] = q
     return out
 
 
@@ -95,11 +87,11 @@ async def for_stock(stock: dict) -> dict | None:
     try:
         ref = (await real_prices([stock["ticker"]])).get(stock["ticker"].upper())
     except Exception as e:
-        logging.warning("pyth price failed for %s", stock.get("ticker"), exc_info=True)
-        last_error = last_error or f"{type(e).__name__}: {str(e)[:120]}"
+        logging.warning("real price failed for %s", stock.get("ticker"), exc_info=True)
+        last_error = last_error or type(e).__name__
         return None
     if not ref:
-        last_error = last_error or "Pyth returned no price for this feed"
+        last_error = last_error or "no real-stock quote"
         return None
     if not stock.get("price_usd"):
         return None

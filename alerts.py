@@ -87,7 +87,7 @@ async def add_prem(chat: int, t: str, pct: float) -> None:
 
 
 async def _prem_job(bot, sb) -> int:
-    """Premium/discount alerts: xStock (CoinGecko) vs the real stock (Pyth). No LLM. 6h cooldown per stock."""
+    """Premium/discount alerts: xStock (CoinGecko) vs the real stock (Finnhub). No LLM. 6h cooldown per stock."""
     import reference
     chats = await store.smembers("idx:prem")
     if not chats:
@@ -107,7 +107,7 @@ async def _prem_job(bot, sb) -> int:
             word = "premium" if r["premium_pct"] > 0 else "discount"
             when = "" if r["open"] else " (US market closed: vs last close)"
             text = (f"⚖️ {t} token trades at a {abs(r['premium_pct']):.2f}% {word} to the real stock{when}\n"
-                    f"Token {money(r['token'])} (CoinGecko) · Stock {money(r['real'])} (Pyth)")
+                    f"Token {money(r['token'])} (CoinGecko) · Stock {money(r['real'])} (Finnhub)")
             kb = [[("⚖️ Premiums", "go:prem"), ("📊 Card", f"stk:{t}:n")], [("🗑 Stop this alert", f"unpq:{t}")]]
             try:
                 await bot.send_message(chat, sb.fmt(text + "\n\n" + sb._foot().strip()), reply_markup=sb.kbd(kb))

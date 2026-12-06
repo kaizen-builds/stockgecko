@@ -28,7 +28,7 @@ Built 6 Dec. An xStock trades on Solana around the clock, but the stock it track
 - `/premium` lists the biggest gaps right now. `/premium NVDA` shows one stock in detail, plus one price across all tokenized NVIDIA tokens from different issuers.
 - One tap sets an alert at ±1%, ±2% or ±5%. It's checked every 5 minutes, with at most one message per stock every 6 hours.
 
-The token price comes from CoinGecko. CoinGecko's tokenized data is the on-chain market price, so the real stock price comes from Pyth's US equity feeds (`Equity.US.NVDA/USD` and so on). It's a free, no-key Solana oracle. When the US market is closed, the bot says the comparison is against the last close. Gaps over 25% are shown as "may not be 1 share" instead of a premium, since that usually means a different share ratio.
+The token price comes from CoinGecko. CoinGecko's tokenized data is the on-chain market price, so, as CoinGecko's RWA guide recommends, the real stock price comes from a third-party quote provider: Finnhub (free key). When the US market is closed, the bot says the comparison is against the last close. Gaps over 25% are shown as "may not be 1 share" instead of a premium, since that usually means a different share ratio.
 
 ## How the CoinGecko API is used
 
@@ -62,7 +62,7 @@ The portfolio card's "24h change" is computed from CoinGecko's 24h percentages a
 - **Signing.** Your wallet signs and sends the transaction. The server and the bot never hold a key.
 - **Guard rails.** Per-order and per-day spending limits ($250 and $1,000 by default), a priority fee cap, and orders that expire after 10 minutes.
 
-Pyth (no key) supplies the real stock prices for the premium tracker, through its Hermes API.
+Finnhub (free key, `FINNHUB_API_KEY`) supplies the real stock prices for the premium tracker.
 
 ## Stack
 
