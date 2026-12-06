@@ -286,12 +286,12 @@ async def reply_premium(arg: str = "", chat: int = 0):
             return _ok("No reference prices right now. Try again in a minute.")
         live = any(r["open"] for r in rows)
         lines = ["⚖️ ‹b›Token vs real stock‹/b>".replace("‹/b>", "‹/b›"),
-                 "xStock price (CoinGecko) against the real stock (Finnhub). Biggest gaps first."
+                 "Token (CoinGecko) vs real stock (Finnhub), biggest gaps first."
                  + ("" if live else "\nUS market closed: compared with the last close.")]
         for r in rows[:8]:
-            lines.append(f"{'🟢' if r['premium_pct'] >= 0 else '🔴'} {r['ticker']}  {r['premium_pct']:+.2f}%  "
-                         f"token {usd(r['token'])} · stock {usd(r['real'])}")
-        lines.append("🟢 premium = token above the stock · 🔴 discount = below")
+            lines.append(f"{'🟢' if r['premium_pct'] >= 0 else '🔴'} ‹b›{r['ticker']} {r['premium_pct']:+.1f}%‹/b› "
+                         f"{usd(r['token'])} vs {usd(r['real'])}")
+        lines.append("Token vs stock. 🟢 premium · 🔴 discount")
         kb = [[(f"⚖️ {r['ticker']}", f"prm:{r['ticker']}") for r in rows[:4]]]
         return _ok("\n".join(lines) + _foot(NFA), kb)
     s = await coingecko.exact(tok)
