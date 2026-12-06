@@ -14,6 +14,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import runloop  # noqa: E402  (needs ROOT on sys.path)
+
 logging.basicConfig(level=logging.INFO)
 
 
@@ -48,7 +50,7 @@ class handler(BaseHTTPRequestHandler):
         if job not in ("watch", "target", "brief"):
             return self._reply(400, "job must be watch, target or brief")
         try:
-            self._reply(200, asyncio.run(_run(job)))
+            self._reply(200, runloop.run(_run(job)))
         except Exception:
             logging.exception("cron %s failed", job)
             self._reply(500, "failed")

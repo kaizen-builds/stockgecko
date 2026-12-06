@@ -1292,7 +1292,12 @@ def build_dispatcher():
         return await task, ph
 
     async def clear_old_keyboard(m: Message):
-        """Older versions left a persistent reply keyboard on screen; remove it once."""
+        """Older versions left a persistent reply keyboard on screen; remove it once per chat, not on every /start."""
+        try:
+            if await store._cmd("SET", f"kbclr:{m.chat.id}", "1", "NX") != "OK":
+                return
+        except Exception:
+            return
         try:
             x = await m.answer("🦎", reply_markup=ReplyKeyboardRemove())
             await x.delete()

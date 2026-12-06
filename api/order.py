@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import runloop  # noqa: E402  (needs ROOT on sys.path)
+
 logging.basicConfig(level=logging.INFO)
 GAP_BLOCK = 10.0  # refuse when Jupiter's price is this far from CoinGecko's (percent)
 SIG_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{60,100}$")
@@ -229,7 +231,7 @@ class handler(BaseHTTPRequestHandler):
 
     def _run(self, coro):
         try:
-            self._json(200, asyncio.run(coro))
+            self._json(200, runloop.run(coro))
         except Refused as e:
             self._json(400, {"error": str(e)})
         except Exception:

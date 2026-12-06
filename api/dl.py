@@ -21,6 +21,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import runloop  # noqa: E402  (needs ROOT on sys.path)
+
 logging.basicConfig(level=logging.INFO)
 BOT = "https://t.me/Stockgecko_bot"
 CANCELLED = ("4001", "-32603")  # user rejected / wallet internal error
@@ -175,7 +177,7 @@ class handler(BaseHTTPRequestHandler):
         if not fn:
             return self._html(_page("Not found", "Open StockGecko in Telegram."))
         try:
-            self._html(asyncio.run(fn(q)))
+            self._html(runloop.run(fn(q)))
         except Exception:
             logging.exception("deeplink %s failed", q.get("k"))
             self._html(_page("Something went wrong", "Nothing was sent. Try again from the bot.", go=None))

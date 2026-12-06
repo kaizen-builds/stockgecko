@@ -16,6 +16,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import runloop  # noqa: E402  (needs ROOT on sys.path)
+
 logging.basicConfig(level=logging.INFO)
 B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
@@ -72,7 +74,7 @@ class handler(BaseHTTPRequestHandler):
     def do_GET(self):
         t = parse_qs(urlparse(self.path).query).get("t", [""])[0]
         try:
-            c = asyncio.run(_get(t)) if t else None
+            c = runloop.run(_get(t)) if t else None
         except Exception:
             logging.exception("connect lookup failed")
             return self._json(500, {"error": "try again"})
@@ -83,12 +85,12 @@ class handler(BaseHTTPRequestHandler):
             n = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(min(n, 4096)))
             t, pub, sig = body["t"], body["pubkey"], body["sig"]
-            c = asyncio.run(_get(t))
+            c = runloop.run(_get(t))
             if not c:
                 return self._json(404, {"error": "expired"})
             if not verify(pub, c["msg"], sig):
                 return self._json(400, {"error": "bad signature"})
-            asyncio.run(_save(t, int(c["chat"]), pub))
+            runloop.run(_save(t, int(c["chat"]), pub))
             self._json(200, {"ok": True})
         except Exception:
             logging.exception("connect failed")

@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import runloop  # noqa: E402  (needs ROOT on sys.path)
+
 logging.basicConfig(level=logging.INFO)
 
 
@@ -31,7 +33,7 @@ async def _register(url: str) -> None:
     try:
         await stockbot.set_commands(bot)
         await bot.set_webhook(url, secret_token=os.environ["TELEGRAM_WEBHOOK_SECRET"].strip(),
-                              allowed_updates=["message", "callback_query"])
+                              allowed_updates=["message", "callback_query"], max_connections=100)  # fast taps don't queue
     finally:
         await bot.session.close()
 
@@ -64,7 +66,7 @@ class handler(BaseHTTPRequestHandler):
         expected = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
         msg = b"stockgecko webhook"
         if expected and hmac.compare_digest(got, expected):  # GET /api/webhook?register=<secret>
-            asyncio.run(_register(f"https://{self.headers['Host']}/api/webhook"))
+            runloop.run(_register(f"https://{self.headers['Host']}/api/webhook"))
             msg = b"webhook registered"
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
@@ -90,7 +92,7 @@ class handler(BaseHTTPRequestHandler):
             self.wfile.write(b"bad json")
             return
         try:
-            asyncio.run(_handle(data))
+            runloop.run(_handle(data))
         except Exception:
             logging.exception("webhook failed to handle update")
         self.send_response(200)

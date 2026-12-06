@@ -5,14 +5,18 @@ import os
 import httpx
 
 
+_HTTP: dict = {}
+
+
 async def _cmd(*args):
+    import runloop
     url, tok = os.getenv("UPSTASH_REDIS_REST_URL", "").rstrip("/"), os.getenv("UPSTASH_REDIS_REST_TOKEN", "")
     if not url or not tok:
         raise RuntimeError("UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN not set")
-    async with httpx.AsyncClient(timeout=5) as c:  # per call: webhook runs a new loop per update
-        r = await c.post(url, headers={"Authorization": f"Bearer {tok}"}, json=list(args))
-        r.raise_for_status()
-        return r.json().get("result")
+    c = runloop.client(_HTTP, lambda: httpx.AsyncClient(timeout=5))  # one kept-alive connection, not one per call
+    r = await c.post(url, headers={"Authorization": f"Bearer {tok}"}, json=list(args))
+    r.raise_for_status()
+    return r.json().get("result")
 
 
 def _j(v):

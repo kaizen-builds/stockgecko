@@ -319,11 +319,16 @@ def _rpc_url() -> str:
     return os.getenv("SOLANA_RPC_URL", "").strip() or DEFAULT_RPC
 
 
+_RPC_HTTP: dict = {}
+
+
 async def _rpc(method: str, params: list):
     url = _rpc_url()
     payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
     last = None
-    async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=4)) as c:  # a hung RPC can't stall a reply
+    import runloop
+    c = runloop.client(_RPC_HTTP, lambda: httpx.AsyncClient(timeout=httpx.Timeout(10, connect=4)))  # kept alive
+    if True:  # a hung RPC can't stall a reply
         for i, wait in enumerate((0, 1.5)):
             if wait:
                 await asyncio.sleep(wait)
