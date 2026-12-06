@@ -150,11 +150,14 @@ async def _signed(q: dict) -> str:
         await _tell(o["chat"], f"⚠️ I couldn't read your wallet's reply for the {o['ticker']} buy, so nothing was sent.",
                     [[("🔁 Try again", f"{deeplink.app_url()}/api/dl?k=s&o={oid}")]])
         return _page("Couldn't read the wallet's reply", "Nothing was sent. Try again from Telegram.", go=None)
+    if await store._cmd("SET", f"bc:{oid}", "1", "NX", "EX", 600) != "OK":  # two loads at once: only one broadcasts
+        return _page("Already sent", "This buy was already sent. The bot has the result.")
     try:
         sig = await tools._rpc("sendTransaction", [base64.b64encode(signed).decode(),
                                                    {"encoding": "base64", "maxRetries": 3, "preflightCommitment": "confirmed"}])
     except Exception as e:
         logging.warning("broadcast failed: %s", str(e)[:200])
+        await store.delete(f"bc:{oid}")  # nothing went out: Try again may broadcast
         why = deeplink.broadcast_error(str(e))
         await _tell(o["chat"], f"❌ {why} No stock was bought.", [[(f"🔁 Try again", f"{deeplink.app_url()}/api/dl?k=s&o={oid}")]])
         return _page("Not sent", f"{why} Nothing was bought. Tap Try again in Telegram.", go=None)

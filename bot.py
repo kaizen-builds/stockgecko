@@ -251,17 +251,23 @@ async def reply_stock(arg: str = "", fresh: bool = False):
     except Exception:
         pm = None
     if pm:
-        when = "live" if pm["open"] else "last close"
+        when = "live" if pm["open"] else f"{datetime.fromtimestamp(pm['ts'], timezone.utc):%a} close"
         lines.append(f"⚖️ Real {t} {usd(pm['price'])} ({when}, Finnhub): " + (
-            f"token {pm['premium_pct']:+.2f}% {'premium' if pm['premium_pct'] >= 0 else 'discount'}" if pm["sane"]
+            _prem_words(pm["premium_pct"]) if pm["sane"]
             else "prices far apart, the token may not be 1 share"))
     if fresh and not go_:
         lines.append("✓ Already up to date (refreshed in the last 20s).")
     if (s.get("volume_24h_usd") or 0) < tools.VOL_FLOOR:
         lines.append("⚠️ Thin trading: this price may not be reliable.")
-    kb = [[("🧠 Research", f"rsc:{t}"), ("⚖️ Premium", f"prm:{t}"), ("👁 Watch", f"wat:{t}"), ("🔄 Refresh", f"stk:{t}:r")],
+    kb = [[("🧠 Research", f"rsc:{t}"), ("⚖️ Premium", f"prm:{t}"), ("👁 Watch", f"wat:{t}")],
           [("🎮 Practice", f"pbuy:{t}"), ("💸 Buy (real money)", f"buy:{t}:10")]]
     return _ok("\n".join(lines) + _foot(finnhub=bool(pm)), kb)
+
+
+def _prem_words(p: float) -> str:
+    if abs(p) < 0.005:
+        return "token at par (same price)"
+    return f"token {p:+.2f}% {'premium' if p > 0 else 'discount'}"
 
 
 async def reply_premium(arg: str = "", chat: int = 0):
@@ -278,12 +284,11 @@ async def reply_premium(arg: str = "", chat: int = 0):
             return _ok("No reference prices right now. Try again in a minute.")
         live = any(r["open"] for r in rows)
         lines = ["⚖️ ‹b›Token vs real stock‹/b>".replace("‹/b>", "‹/b›"),
-                 "Token (CoinGecko) vs real stock (Finnhub), biggest gaps first."
+                 "Token (CoinGecko) vs real stock (Finnhub). 🟢 token above · 🔴 token below. Biggest gaps first."
                  + ("" if live else "\nUS market closed: compared with the last close.")]
         for r in rows[:8]:
             lines.append(f"{'🟢' if r['premium_pct'] >= 0 else '🔴'} ‹b›{r['ticker']} {r['premium_pct']:+.1f}%‹/b› "
                          f"{usd(r['token'])} vs {usd(r['real'])}")
-        lines.append("Token vs stock. 🟢 premium · 🔴 discount")
         kb = [[(f"⚖️ {r['ticker']}", f"prm:{r['ticker']}") for r in rows[:4]]]
         return _ok("\n".join(lines) + _foot(NFA, finnhub=True), kb)
     s = await coingecko.exact(tok)
@@ -299,9 +304,11 @@ async def reply_premium(arg: str = "", chat: int = 0):
     lines = [f"⚖️ ‹b›{t}: token vs real stock‹/b›",
              f"Token {usd(s['price_usd'])} (CoinGecko xStocks)",
              f"Stock {usd(pm['price'])} ({when}, Finnhub)"]
-    if pm["sane"]:
-        word = "premium" if pm["premium_pct"] >= 0 else "discount"
-        lines.append(f"‹b›{pm['premium_pct']:+.2f}% {word}‹/b›: the token costs {'more' if pm['premium_pct'] >= 0 else 'less'} "
+    if pm["sane"] and abs(pm["premium_pct"]) < 0.005:
+        lines.append("‹b›At par‹/b›: the token costs the same as one real share.")
+    elif pm["sane"]:
+        word = "premium" if pm["premium_pct"] > 0 else "discount"
+        lines.append(f"‹b›{pm['premium_pct']:+.2f}% {word}‹/b›: the token costs {'more' if pm['premium_pct'] > 0 else 'less'} "
                      "than one real share.")
     else:
         lines.append("The prices are far apart, so the token may not be exactly 1 share. Check the issuer's terms.")
@@ -310,7 +317,7 @@ async def reply_premium(arg: str = "", chat: int = 0):
         lines.append(f"All tokenized {t} ({ev['tokens']} tokens, CoinGecko RWA): {usd(ev['price'])}")
     if not pm["open"]:
         lines.append("Tokens trade 24/7, the stock doesn't: off-hours gaps are normal and close when the market opens.")
-    kb = [[(f"🔔 Alert at ±1%", f"pa:{t}:1"), (f"🔔 ±2%", f"pa:{t}:2"), (f"🔔 ±5%", f"pa:{t}:5")],
+    kb = [[(f"🔔 Alert me if the gap passes ±2%", f"pa:{t}:2")],
           [("📊 Card", f"stk:{t}"), ("⚖️ All premiums", "go:prem")]]
     return _ok("\n".join(lines) + _foot(NFA, finnhub=True), kb)
 

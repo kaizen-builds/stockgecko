@@ -1,4 +1,5 @@
 """Alert storage, templates and cron jobs. No LLM anywhere in this file."""
+import asyncio
 import logging
 import time
 from datetime import datetime, timezone
@@ -82,7 +83,8 @@ async def listing(chat: int) -> tuple[dict, dict]:
 
 
 async def add_prem(chat: int, t: str, pct: float) -> None:
-    await store.hset(f"prem:{chat}", t, {"pct": pct, "last_alert_ts": 0})
+    old = (await store.hgetall(f"prem:{chat}")).get(t) or {}
+    await store.hset(f"prem:{chat}", t, {"pct": pct, "last_alert_ts": old.get("last_alert_ts", 0)})  # re-tapping can't re-fire
     await store.sadd("idx:prem", str(chat))
 
 
@@ -92,17 +94,23 @@ async def _prem_job(bot, sb) -> int:
     chats = await store.smembers("idx:prem")
     if not chats:
         return 0
-    rows = {r["ticker"]: r for r in await reference.all_premiums()}
+    wanted = {}
+    for raw in chats:
+        wanted[raw] = await store.hgetall(f"prem:{raw}")
+    tracked = {t for cfg in wanted.values() for t in (cfg or {})}
+    rows = {r["ticker"]: r for r in await reference.all_premiums(only=tracked)}
     now, n = time.time(), 0
     for raw in chats:
         chat = int(raw)
-        cfg_all = await store.hgetall(f"prem:{chat}")
+        cfg_all = wanted.get(raw)
         if not cfg_all:
             await store.srem("idx:prem", raw)
             continue
         for t, cfg in cfg_all.items():
             r = rows.get(t)
-            if not r or abs(r["premium_pct"]) < cfg["pct"] or now - cfg.get("last_alert_ts", 0) < COOLDOWN:
+            if not r or not r["open"]:  # US market closed: Friday's close vs a 24/7 token isn't news
+                continue
+            if abs(r["premium_pct"]) < cfg["pct"] or now - cfg.get("last_alert_ts", 0) < COOLDOWN:
                 continue
             word = "premium" if r["premium_pct"] > 0 else "discount"
             when = "" if r["open"] else " (US market closed: vs last close)"
@@ -110,12 +118,13 @@ async def _prem_job(bot, sb) -> int:
                     f"Token {money(r['token'])} (CoinGecko) · Stock {money(r['real'])} (Finnhub)")
             kb = [[("⚖️ Premiums", "go:prem"), ("📊 Card", f"stk:{t}:n")], [("🗑 Stop this alert", f"unpq:{t}")]]
             try:
-                await bot.send_message(chat, sb.fmt(text + "\n\n" + sb._foot().strip()), reply_markup=sb.kbd(kb))
+                await bot.send_message(chat, sb.fmt(text + "\n\n" + sb._foot(finnhub=True).strip()), reply_markup=sb.kbd(kb))
             except Exception as e:
                 if type(e).__name__ == "TelegramForbiddenError":
                     await purge(chat)
                     break
-                raise
+                logging.warning("premium alert to %s failed", chat, exc_info=True)  # one bad chat doesn't stop the rest
+                continue
             await store.hset(f"prem:{chat}", t, {**cfg, "last_alert_ts": now})
             n += 1
     return n
@@ -286,10 +295,10 @@ async def run_job(job: str, bot) -> str:
             await recheck_pending(bot)
         except Exception:
             logging.exception("pending recheck failed")
-        try:
-            await _prem_job(bot, sb)
+        try:  # bounded, so a slow quote provider can't starve the price alerts below
+            await asyncio.wait_for(_prem_job(bot, sb), 15)
         except Exception:
-            logging.exception("premium alerts failed")
+            logging.exception("premium alerts failed or timed out")
     uni = await cg.universe()
     age = cg.snapshot_age()
     if age is None or age > 600:
