@@ -1,0 +1,8 @@
+docs/
+harness.py
+watchdog.sh
+Procfile
+__pycache__/
+*.pyc
+.github/
+README.md

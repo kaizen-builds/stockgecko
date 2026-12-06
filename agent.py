@@ -213,7 +213,10 @@ async def _ask_serv(key: str, hist: list, text: str, buttons: list, photos: list
 
 
 async def _ask_anthropic(key: str, hist: list, text: str, buttons: list, photos: list) -> str:
-    from anthropic import AsyncAnthropic
+    try:
+        from anthropic import AsyncAnthropic  # optional backup: install `anthropic` and set ANTHROPIC_API_KEY to use it
+    except ImportError:
+        raise RuntimeError("anthropic package not installed")
     client = AsyncAnthropic(api_key=key)
     model = os.getenv("LLM_MODEL", "claude-sonnet-5-5")
     msgs = [*hist, {"role": "user", "content": text}]
