@@ -126,7 +126,7 @@ async def _build(oid: str, pubkey: str) -> dict:
             raise Refused("Jupiter's price is too far from CoinGecko's right now. Try again later.")
         r = await c.post(tools.JUPITER_QUOTE.replace("/quote", "/swap"), headers=tools.JUP_HEADERS,
                          json={"quoteResponse": q, "userPublicKey": o["wallet"], "dynamicComputeUnitLimit": True,
-                               "prioritizationFeeLamports": {"priorityLevelWithMaxLamports": {"maxLamports": 100000, "priorityLevel": "medium"}}})  # cap 0.0001 SOL
+                               "prioritizationFeeLamports": {"priorityLevelWithMaxLamports": {"maxLamports": 100000, "priorityLevel": "veryHigh"}}})  # lands faster; still capped at 0.0001 SOL
         r.raise_for_status()
         tx = r.json()["swapTransaction"]
     new_min = int(q.get("otherAmountThreshold") or q.get("outAmount") or 1)  # "Bought" needs at least this much
@@ -184,7 +184,18 @@ def bought(tx: dict | None, wallet: str, mint: str, min_raw: int = 1) -> bool:
 _LAST_RAW: dict = {}  # sig -> raw units received, read by _done for the trade log
 
 
-async def _onchain(sig: str, wallet: str, mint: str, budget: float = 40, min_raw: int = 1) -> str:
+CONFIRM_BUDGET = 20  # seconds we wait for Solana inside a request; must stay well under the function's maxDuration
+DROPPED_AFTER = 180  # a swap Solana still hasn't seen after this long has an expired blockhash: it can never land
+
+
+async def finalize(sig: str) -> bool:
+    """Claim the right to report this swap's result. Only one of the request and the cron recheck wins,
+    so the user never gets two messages or two log rows for one swap."""
+    import store
+    return await store._cmd("SET", f"fin:{sig}", "1", "NX", "EX", 7 * 86400) == "OK"
+
+
+async def _onchain(sig: str, wallet: str, mint: str, budget: float = CONFIRM_BUDGET, min_raw: int = 1) -> str:
     """'ok' | 'failed' | 'pending'. ok = confirmed, signed by the linked wallet, and the stock arrived."""
     import tools
     end = time.monotonic() + budget  # a slow RPC falls back to 'pending' (re-checked by cron), never to silence
@@ -220,26 +231,33 @@ async def _done(oid: str, sig: str) -> dict:
     o = await _order(oid)
     if await store._cmd("SET", f"done:{oid}", "1", "NX", "EX", 600) != "OK":
         raise Refused("This order was already recorded.")
+    # Hand the swap to the 5-minute cron FIRST. If this request is cut off while waiting, the cron still
+    # finishes the job: it confirms the buy or tells the user it didn't land. Nothing is left silent.
+    pend = {"sig": sig, "chat": o["chat"], "wallet": o["wallet"], "mint": o["mint"], "min_raw": o.get("min_raw") or 1,
+            "decimals": o.get("decimals"), "ticker": o["ticker"], "usd": o["usd"], "ts": int(time.time())}
+    await store.lpush("pendsig", pend, keep=500)
+    await store.delete(f"order:{oid}")
+    await policy.settle(o["chat"], oid)
     state = await _onchain(sig, o["wallet"], o["mint"], min_raw=o.get("min_raw") or 1)
     scan = [("🔎 View on Solscan", f"https://solscan.io/tx/{sig}")]
-    await policy.settle(o["chat"], oid)
+    if state in ("ok", "failed") and not await finalize(sig):
+        return {"ok": state == "ok", "state": state}  # the cron already reported it
+    if state in ("ok", "failed"):
+        try:
+            await store._cmd("LREM", "pendsig", 0, json.dumps(pend))
+        except Exception:
+            pass  # the fin: claim already stops a second report
     if state == "ok":
         units = _LAST_RAW.pop(sig, 0) / 10 ** int(o.get("decimals") or 0)
         await store.lpush(f"log:{o['chat']}", {"ts": int(time.time()), "ticker": o["ticker"], "usd": o["usd"], "sig": sig,
                                                "units": units}, keep=50)
-        await store.delete(f"order:{oid}")
         text, kb = f"✅ Bought: ${o['usd']:,.2f} of {o['ticker']}. Confirmed on Solana.", [scan, [("👛 My portfolio", "pf:me")]]
     elif state == "failed":  # the order ends here: a retry is a new order that counts against the limit again
-        await store.delete(f"order:{oid}")
         await policy.release(o["chat"], o["usd"])
         text, kb = f"❌ Your {o['ticker']} buy didn't go through. No stock was bought. Try again from the bot.", [scan]
-    else:  # re-checked by the 5-minute cron until it lands or fails (see alerts.recheck_pending)
-        await store.delete(f"order:{oid}")
-        await store.lpush("pendsig", {"sig": sig, "chat": o["chat"], "wallet": o["wallet"], "mint": o["mint"],
-                                      "min_raw": o.get("min_raw") or 1, "decimals": o.get("decimals"), "ticker": o["ticker"],
-                                      "usd": o["usd"], "ts": int(time.time())}, keep=500)
-        text, kb = (f"⏳ Your {o['ticker']} swap was sent but isn't confirmed yet. I'll message you when it lands. "
-                    "Don't buy again until then."), [scan, [("🧾 Recent trades", "go:log")]]
+    else:  # already queued above; the cron reports it as soon as Solana settles (see alerts.recheck_pending)
+        text, kb = (f"⏳ Your {o['ticker']} swap was sent but isn't confirmed yet. I'll message you in a few minutes "
+                    "with the result. Don't buy again until then."), [scan, [("🧾 Recent trades", "go:log")]]
     bot, _ = stockbot.build_dispatcher()
     try:
         await bot.send_message(o["chat"], stockbot.fmt(text), reply_markup=stockbot.kbd(kb))

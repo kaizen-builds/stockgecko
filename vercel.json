@@ -15,7 +15,7 @@
       "includeFiles": "assets/**"
     },
     "api/order.py": {
-      "maxDuration": 30,
+      "maxDuration": 60,
       "includeFiles": "assets/**"
     },
     "api/dl.py": {

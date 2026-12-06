@@ -259,49 +259,54 @@ async def recheck_pending(bot) -> int:
     """Swaps that were sent but not confirmed in time: record them once Solana settles. No LLM."""
     import policy
     import tools
-    items = await store.lrange("pendsig")
-    if not items:
-        return 0
-    await store.delete("pendsig")
+    from api import order
+    try:  # take the whole queue atomically: a buy queued while we work lands in a fresh list, not lost
+        await store._cmd("RENAME", "pendsig", "pendsig:work")
+    except Exception:
+        return 0  # nothing queued
+    items = await store.lrange("pendsig:work")
+    await store.delete("pendsig:work")
     keep, done = [], 0
     for it in items:
         try:
             st = (((await tools._rpc("getSignatureStatuses", [[it["sig"]], {"searchTransactionHistory": True}])) or {})
                   .get("value") or [None])[0]
         except Exception:
-            st = None
+            keep.append(it)  # RPC trouble is not evidence either way
+            continue
         scan = [[("🔎 View on Solscan", f"https://solscan.io/tx/{it['sig']}")]]
+        no_buy = f"❌ Your {it['ticker']} buy didn't go through. No stock was bought."
         if st and st.get("err"):
-            await policy.release(it["chat"], it["usd"])
-            await _send(bot, it["chat"], f"❌ Your {it['ticker']} buy didn't go through. No stock was bought.", scan)
-            done += 1
+            outcome, text = "failed", no_buy
         elif st and st.get("confirmationStatus") in ("confirmed", "finalized"):
-            from api import order
             try:
                 tx = await tools._rpc("getTransaction", [it["sig"], {"encoding": "jsonParsed",
                                                                      "maxSupportedTransactionVersion": 0, "commitment": "confirmed"}])
             except Exception:
-                keep.append(it)
-                continue
+                tx = None
             if tx is None:  # not visible yet: try again next run
                 keep.append(it)
                 continue
-            if not it.get("mint") or not order.bought(tx, it["wallet"], it["mint"], it.get("min_raw") or 1):
-                await policy.release(it["chat"], it["usd"])
-                await _send(bot, it["chat"], f"❌ Your {it['ticker']} buy didn't go through. No stock was bought.", scan)
-                done += 1
-                continue
+            if it.get("mint") and order.bought(tx, it["wallet"], it["mint"], it.get("min_raw") or 1):
+                outcome, text = "ok", f"✅ Your ${it['usd']:,.2f} {it['ticker']} buy is confirmed on Solana."
+            else:
+                outcome, text = "failed", no_buy
+        elif st or time.time() - it["ts"] < order.DROPPED_AFTER:
+            keep.append(it)  # seen but not confirmed yet, or still young enough to land
+            continue
+        else:  # Solana never saw it and its blockhash has expired, so it can't land any more
+            outcome, text = "failed", (f"❌ Your {it['ticker']} swap never reached Solana, so nothing was bought "
+                                       "and no money moved. Try again from the bot.")
+        if not await order.finalize(it["sig"]):
+            continue  # the buy request already reported this swap
+        if outcome == "ok":
             units = order.received(tx, it["wallet"], it["mint"]) / 10 ** int(it.get("decimals") or 0) if it.get("decimals") else None
             await store.lpush(f"log:{it['chat']}", {"ts": it["ts"], "ticker": it["ticker"], "usd": it["usd"], "sig": it["sig"],
                                                     "units": units}, keep=50)
-            await _send(bot, it["chat"], f"✅ Your ${it['usd']:,.2f} {it['ticker']} buy is confirmed on Solana.", scan)
-            done += 1
-        elif time.time() - it["ts"] < 3600:
-            keep.append(it)
         else:
-            await _send(bot, it["chat"], f"⚠️ Your {it['ticker']} swap never showed up on Solana after an hour, "
-                                         "so it most likely didn't go through. Check Solscan.", scan)
-            done += 1
+            await policy.release(it["chat"], it["usd"])
+        await _send(bot, it["chat"], text, scan)
+        done += 1
     for it in keep:
         await store.lpush("pendsig", it, keep=500)
     return done
