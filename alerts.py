@@ -78,6 +78,11 @@ async def purge(chat: int) -> None:
         await store.srem(f"idx:{kind}", str(chat))
 
 
+async def claim(kind: str, chat: int, t: str, ttl: int) -> bool:
+    """One send per alert, even if two cron runs (tick + GitHub backup) overlap: first to claim it sends."""
+    return await store._cmd("SET", f"sent:{kind}:{chat}:{t}", "1", "NX", "EX", ttl) == "OK"
+
+
 async def listing(chat: int) -> tuple[dict, dict]:
     return await store.hgetall(f"watch:{chat}"), await store.hgetall(f"target:{chat}")
 
@@ -112,6 +117,8 @@ async def _prem_job(bot, sb) -> int:
                 continue
             if abs(r["premium_pct"]) < cfg["pct"] or now - cfg.get("last_alert_ts", 0) < COOLDOWN:
                 continue
+            if not await claim("prem", chat, t, COOLDOWN):
+                continue
             word = "premium" if r["premium_pct"] > 0 else "discount"
             when = "" if r["open"] else " (US market closed: vs last close)"
             text = (f"⚖️ {t} token trades at a {abs(r['premium_pct']):.2f}% {word} to the real stock{when}\n"
@@ -144,6 +151,8 @@ async def _watch_chat(bot, sb, chat: int, by: dict, avg: float) -> int:
             continue
         if await store.get(f"cd:{chat}:{t}"):  # muted
             continue
+        if not await claim("watch", chat, t, COOLDOWN):
+            continue
         text, kb = format_alert("watch", s, {"avg": avg})
         await bot.send_message(chat, sb.fmt(text), reply_markup=sb.kbd(kb))
         await store.hset(f"watch:{chat}", t, {**cfg, "last_alert_ts": now})
@@ -163,6 +172,8 @@ async def _target_chat(bot, sb, chat: int, by: dict, avg: float) -> int:
             continue
         lvl, d, last = cfg["level"], cfg["dir"], cfg["last_price"]
         if (d == "above" and last < lvl <= price) or (d == "below" and last > lvl >= price):
+            if not await claim("target", chat, f"{t}:{lvl}", 3600):
+                continue
             text, kb = format_alert("target", by[t], {"dir": d, "level": lvl, "buy": cfg.get("buy")})
             await bot.send_message(chat, sb.fmt(text), reply_markup=sb.kbd(kb))
             await remove(chat, t, ("target",))  # one-shot

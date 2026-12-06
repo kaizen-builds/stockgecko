@@ -37,7 +37,7 @@ HELP_CORE = (
     "/portfolio — your stocks · /log — your trades\n\n"
     "‹b›🔔 Alerts‹/b›\n/watch NVDA 5 — big moves · /target NVDA below 120 — a price\n"
     "/subscribe — daily brief · /alerts — list · /stop — stop all\n\n"
-    "‹b›🔐 Your data‹/b›\n/forget — delete everything I store about you\n\n"
+    "‹b›🔐 Your data‹/b›\n/privacy — what I store · /forget — delete it all\n\n"
     "Or just ask in plain words, like ‹i›how's NVDA?‹/i›"
 ).replace("‹/b>", "‹/b›")
 HELP_MORE = (HELP_CORE + "\n\n🔐 You approve every trade in your own wallet. I never hold funds or keys."
@@ -775,7 +775,7 @@ async def reply_portfolio_chat(arg: str, chat: int):
 
 
 HANDLERS = {"top": reply_top, "stock": reply_stock, "why": reply_why, "basket": reply_basket, "research": reply_research, "premium": reply_premium,
-            "price": reply_stock, "quote": reply_stock}  # people try /price NVDA first
+            "price": reply_stock, "quote": reply_stock, "privacy": reply_privacy}  # people try /price NVDA first
 
 NO_STORE = "I can't reach my storage right now, so I couldn't do that. Try again in a moment."
 
@@ -860,21 +860,31 @@ async def reply_unwatch(arg: str, chat: int):
     return _ok(f"Removed every alert on {t} (move watch and price target).", [[("📋 My alerts", "menu:alerts")]])
 
 
+async def reply_privacy(arg: str = ""):
+    return _ok("🔐 I never hold your keys, seed phrase or funds. I store your alerts, practice portfolio, linked wallet "
+               "address and trade log so the bot works, and you can delete all of it with /forget.",
+               [[("📄 Read the privacy policy", f"{APP_URL}/privacy.html")]])
+
+
 async def reply_forget(arg: str, chat: int):
     """Delete everything stored about this chat (privacy policy: /forget)."""
     if arg.strip().lower() != "yes":
         return _ok("🗑 This deletes everything I store about you: alerts, daily brief, practice portfolio, linked wallet "
-                   "address, trade log and chat history. Your wallet and its funds are untouched.\nSend /forget yes to confirm.")
+                   "address, trade log and chat history. Your wallet and its funds are untouched.\nSend /forget yes to confirm.\n"
+                   f"Privacy policy: {APP_URL}/privacy.html")
     try:
         await alerts.purge(chat)
         await store.hdel("sub:daily", str(chat))
         for k in (f"user:{chat}", f"wallet:{chat}", f"paper:{chat}", f"log:{chat}", f"hist:{chat}", f"policy:{chat}",
                   f"resv:{chat}", f"pend:{chat}", f"amt:{chat}", f"kbclr:{chat}", f"nudge:real:{chat}"):
             await store.delete(k)
+        for pat in (f"brief:{chat}:*", f"cd:{chat}:*", f"sent:*:{chat}:*", f"trades:{chat}:*", f"cb:{chat}:*"):
+            await store.delete_matching(pat)  # dated and per-stock keys too, so nothing is left behind
     except Exception:
         logging.exception("forget failed")
         return _ok(NO_STORE)
-    return _ok("✅ Done. I've deleted everything I stored about you. Send /start any time to begin again.")
+    return _ok("✅ Done. I've deleted everything I stored about you. Send /start any time to begin again.\n"
+               f"Privacy policy: {APP_URL}/privacy.html")
 
 
 async def reply_stop(arg: str, chat: int):

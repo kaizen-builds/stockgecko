@@ -103,3 +103,15 @@ class lock:
             await _cmd("DEL", self.k)
         except Exception:
             pass
+
+
+async def delete_matching(pattern: str, limit: int = 500) -> int:
+    """Delete keys matching a pattern (SCAN, never KEYS). Used by /forget for dated and per-stock keys."""
+    cursor, n = "0", 0
+    while True:
+        cursor, keys = await _cmd("SCAN", cursor, "MATCH", pattern, "COUNT", 200)
+        for k in keys or []:
+            await _cmd("DEL", k)
+            n += 1
+        if str(cursor) == "0" or n >= limit:
+            return n
