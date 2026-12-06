@@ -520,6 +520,25 @@ async def research(symbol: str) -> dict:
     return _out(facts)
 
 
+async def premium(symbol: str = "") -> dict:
+    """Token (CoinGecko) vs real stock (Finnhub). With a symbol: that stock. Without: the biggest gaps."""
+    import reference
+    if not symbol:
+        rows = await reference.all_premiums()
+        return _out({"premiums": [{"ticker": r["ticker"], "token_price_usd": r["token"], "real_stock_price_usd": r["real"],
+                                   "premium_pct": r["premium_pct"], "us_market_open": r["open"]} for r in rows[:10]],
+                     "sources": "token: CoinGecko; real stock: Finnhub"} if rows else {"error": "no real-stock prices right now"})
+    s = await cg.find(symbol)
+    if not s:
+        return _out({"error": f"stock not found: {symbol}"})
+    pm = await reference.for_stock(s)
+    if not pm:
+        return _out({"error": f"no real-stock price for {s['ticker']} right now"})
+    return _out({"ticker": s["ticker"], "token_price_usd": s["price_usd"], "real_stock_price_usd": pm["price"],
+                 "premium_pct": pm["premium_pct"], "us_market_open": pm["open"], "likely_one_share": pm["sane"],
+                 "sources": "token: CoinGecko; real stock: Finnhub (last close when the US market is shut)"})
+
+
 _SYM = {"symbol": {"type": "string", "description": "Ticker like NVDA or TSLA"}}
 TOOL_SCHEMAS = [
     {"name": "top_stocks", "description": "Top tokenized stocks by price change over a period.",
@@ -536,6 +555,8 @@ TOOL_SCHEMAS = [
          "symbols": {"type": "array", "items": {"type": "string"}},
          "weights": {"type": "array", "items": {"type": "number"}},
          "amount_usd": {"type": "number"}}, "required": ["symbols"]}},
+    {"name": "premium", "description": "Token vs real stock: is the xStock (e.g. NVDAx) trading above or below the real share? Returns both prices and the premium or discount in percent. Without a symbol, lists the biggest gaps. Use for 'premium', 'discount', 'is NVDAx above the real stock', 'token vs stock', 'does the token track the stock'.",
+     "input_schema": {"type": "object", "properties": _SYM}},
     {"name": "research", "description": "Full research on one stock: own move vs sector, rank this week, month trend, place in 7-day range, trading activity, liquidity, plus a suggested alert. Use for 'research X', 'analyze X', 'should I buy X', 'is X a good buy', 'tell me about X'.",
      "input_schema": {"type": "object", "properties": _SYM, "required": ["symbol"]}},
     {"name": "why", "description": "Is a stock's 24h move stock-specific or sector-wide vs the universe average.",
@@ -556,7 +577,7 @@ TOOL_SCHEMAS = [
 ]
 
 _DISPATCH = {"top_stocks": top_stocks, "lookup_stock": lookup_stock, "trade_link": trade_link,
-             "build_basket": build_basket, "why": why, "research": research, "ideas": ideas, "universe_stats": universe_stats,
+             "build_basket": build_basket, "why": why, "research": research, "premium": premium, "ideas": ideas, "universe_stats": universe_stats,
              "portfolio": portfolio}
 
 

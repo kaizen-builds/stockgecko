@@ -176,8 +176,9 @@ def _num(tok: str):
     return v if math.isfinite(v) else None
 
 
-def _foot(*extras: str) -> str:
-    lines = [coingecko.footer()]
+def _foot(*extras: str, finnhub: bool = False) -> str:
+    lines = [coingecko.footer().replace("Data: CoinGecko", "Data: CoinGecko · stock prices: Finnhub", 1)
+             if finnhub else coingecko.footer()]
     note = coingecko.stale_note()
     if note:
         lines.append(note)
@@ -267,9 +268,9 @@ async def reply_stock(arg: str = "", fresh: bool = False):
         lines.append("✓ Already up to date (refreshed in the last 20s).")
     if (s.get("volume_24h_usd") or 0) < tools.VOL_FLOOR:
         lines.append("⚠️ Thin trading: this price may not be reliable.")
-    kb = [[("🧠 Research", f"rsc:{t}"), ("⚖️ Premium", f"prm:{t}"), ("👁 Watch", f"wat:{t}"), ("🔄", f"stk:{t}:r")],
+    kb = [[("🧠 Research", f"rsc:{t}"), ("⚖️ Premium", f"prm:{t}"), ("👁 Watch", f"wat:{t}"), ("🔄 Refresh", f"stk:{t}:r")],
           [("🎮 Practice", f"pbuy:{t}"), ("💸 Buy (real money)", f"buy:{t}:10")]]
-    return _ok("\n".join(lines) + _foot(), kb)
+    return _ok("\n".join(lines) + _foot(finnhub=bool(pm)), kb)
 
 
 async def reply_premium(arg: str = "", chat: int = 0):
@@ -293,7 +294,7 @@ async def reply_premium(arg: str = "", chat: int = 0):
                          f"{usd(r['token'])} vs {usd(r['real'])}")
         lines.append("Token vs stock. 🟢 premium · 🔴 discount")
         kb = [[(f"⚖️ {r['ticker']}", f"prm:{r['ticker']}") for r in rows[:4]]]
-        return _ok("\n".join(lines) + _foot(NFA), kb)
+        return _ok("\n".join(lines) + _foot(NFA, finnhub=True), kb)
     s = await coingecko.exact(tok)
     if not s:
         return _ok(f"I don't know {tok.upper()}. Try /premium NVDA")
@@ -320,7 +321,7 @@ async def reply_premium(arg: str = "", chat: int = 0):
         lines.append("Tokens trade 24/7, the stock doesn't: off-hours gaps are normal and close when the market opens.")
     kb = [[(f"🔔 Alert at ±1%", f"pa:{t}:1"), (f"🔔 ±2%", f"pa:{t}:2"), (f"🔔 ±5%", f"pa:{t}:5")],
           [("📊 Card", f"stk:{t}"), ("⚖️ All premiums", "go:prem")]]
-    return _ok("\n".join(lines) + _foot(NFA), kb)
+    return _ok("\n".join(lines) + _foot(NFA, finnhub=True), kb)
 
 
 async def reply_research(arg: str = ""):
@@ -972,9 +973,10 @@ MENU = [[("🎮 Try with pretend $1,000", "go:prac")],
         [("📈 Top movers", "menu:top"), ("🔎 Look up a stock", "go:research")],
         [("💸 Buy (real money)", "go:trade"), ("🔔 Alerts & brief", "menu:alerts")],
         [("➕ More", "menu:more")]]
-MORE = [[("👛 Portfolio", "menu:portfolio"), ("🔗 Wallet", "menu:connect")],
-        [("🧺 Baskets", "menu:baskets"), ("🧾 Recent trades", "go:log")],
-        [("❓ Help", "help:more"), ("🏠 Menu", "menu:home")]]
+MORE = [[("⚖️ Token vs stock", "go:prem"), ("🧺 Baskets", "menu:baskets")],
+        [("👛 Portfolio", "menu:portfolio"), ("🧾 Recent trades", "go:log")],
+        [("🔗 Link a wallet (real money)", "menu:connect")],
+        [("❓ Help", "help:more"), ("« Back", "menu:home")]]
 
 WELCOME = ("‹b›Trade tokenized US stocks from Telegram.‹/b›\n"
            "Live prices from CoinGecko. Real tokenized NVDA, TSLA, AAPL and more on Solana.\n\n"
@@ -1098,8 +1100,10 @@ async def route(data: str, chat: int):
             if not pc_ or not await coingecko.exact(t_):
                 return None
             await alerts.add_prem(chat, t_, pc_)
-            return (f"🔔 I'll message you when the {t_} token trades {pc_:g}% or more above or below the real stock "
-                    "(checked every 5 minutes, at most once per 6 hours).", [[("📋 My alerts", "menu:alerts")]])
+            card = (await reply_premium(t_, chat))[0]
+            return (f"🔔 ‹b›Alert set:‹/b› I'll message you when the {t_} token is {pc_:g}% or more above or below the real "
+                    f"stock (checked every 5 min, max once per 6h).\n\n" + card,
+                    [[("📋 My alerts", "menu:alerts"), ("⚖️ All premiums", "go:prem")]])
         elif k == "unpq" and rest:
             return (f"Remove the premium alert on {rest}?", [[("🗑 Yes, remove", f"unp:{rest}"), ("Keep it", "menu:alerts")]])
         elif k == "unp" and rest:
@@ -1184,13 +1188,14 @@ async def set_commands(bot) -> None:
     await bot.set_my_commands([BotCommand(command=c, description=d) for c, d in BOT_COMMANDS])
     try:
         await bot.set_my_short_description("Trade tokenized US stocks on Solana from Telegram. Practice free with pretend $1,000. "
-                                           "Prices: CoinGecko.")
+                                           "Token prices: CoinGecko. Stock prices: Finnhub.")
         await bot.set_my_description("Trade tokenized US stocks from Telegram.\n\n"
                                      "🎮 Practice with $1,000 of pretend money: no wallet, no risk\n"
                                      "🧠 Ask anything: \"how's NVDA?\", \"top movers this week\"\n"
                                      "🔔 Price alerts and a daily brief\n"
                                      "💸 Real buys of NVDA, TSLA, AAPL and more on Solana, approved in your own wallet\n\n"
-                                     "🔐 I never hold your funds or keys. Live prices from the CoinGecko API.")
+                                     "⚖️ Token vs real stock: premiums and discounts\n\n"
+                                     "🔐 I never hold your funds or keys. Token prices: CoinGecko API. Stock prices: Finnhub.")
     except Exception:
         logging.warning("bot description not set", exc_info=True)
 
