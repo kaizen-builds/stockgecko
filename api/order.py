@@ -110,7 +110,8 @@ async def _build(oid: str, pubkey: str) -> dict:
     if await store.incrbyfloat(f"built:{oid}", 1, ttl=600) > 3:
         raise Refused("This order was opened too many times. Start a new one in the bot.")
     if pubkey != o["wallet"]:
-        raise Refused(f"Use the wallet you linked ({o['wallet'][:4]}…{o['wallet'][-4:]}).")
+        raise Refused(f"This order is for wallet {o['wallet'][:4]}…{o['wallet'][-4:]}, but a different wallet opened it. "
+                      "Open it with that wallet, or relink in the bot.")
     if (await store.get(f"policy:{o['chat']}") or {}).get("paused"):
         raise Refused("Trading is paused. Send /resume in the bot.")
     fees, funds = await _fees(o), await _funds(o)
@@ -125,6 +126,9 @@ async def _build(oid: str, pubkey: str) -> dict:
                                "prioritizationFeeLamports": {"priorityLevelWithMaxLamports": {"maxLamports": 100000, "priorityLevel": "medium"}}})  # cap 0.0001 SOL
         r.raise_for_status()
         tx = r.json()["swapTransaction"]
+    new_min = int(q.get("otherAmountThreshold") or q.get("outAmount") or 1)  # "Bought" needs at least this much
+    o["min_raw"] = min(o.get("min_raw") or new_min, new_min)  # rebuilt quotes: the lowest one is the one that could be signed
+    await store._cmd("SET", f"order:{oid}", json.dumps(o), "KEEPTTL")
     try:  # dry run, as Phantom recommends: a swap that would fail never reaches the wallet
         sim = await tools._rpc("simulateTransaction", [tx, {"encoding": "base64", "sigVerify": False, "replaceRecentBlockhash": True}])
         if (sim or {}).get("value", {}).get("err"):
@@ -137,8 +141,9 @@ async def _build(oid: str, pubkey: str) -> dict:
     return {"tx": tx}
 
 
-def bought(tx: dict | None, wallet: str, mint: str) -> bool:
-    """True only if this confirmed transaction was signed by the wallet AND raised its balance of the stock."""
+def bought(tx: dict | None, wallet: str, mint: str, min_raw: int = 1) -> bool:
+    """True only if this confirmed transaction was signed by the wallet AND raised its balance of the stock
+    by at least the guaranteed minimum (raw units)."""
     if not tx or (tx.get("meta") or {}).get("err"):
         return False
     keys = ((tx.get("transaction") or {}).get("message") or {}).get("accountKeys") or []
@@ -150,10 +155,10 @@ def bought(tx: dict | None, wallet: str, mint: str) -> bool:
         return sum(int(((r.get("uiTokenAmount") or {}).get("amount")) or 0) for r in rows or []
                    if r.get("owner") == wallet and r.get("mint") == mint)
     meta = tx.get("meta") or {}
-    return held(meta.get("postTokenBalances")) > held(meta.get("preTokenBalances"))
+    return held(meta.get("postTokenBalances")) - held(meta.get("preTokenBalances")) >= max(1, int(min_raw or 1))
 
 
-async def _onchain(sig: str, wallet: str, mint: str, budget: float = 40) -> str:
+async def _onchain(sig: str, wallet: str, mint: str, budget: float = 40, min_raw: int = 1) -> str:
     """'ok' | 'failed' | 'pending'. ok = confirmed, signed by the linked wallet, and the stock arrived."""
     import tools
     end = time.monotonic() + budget  # a slow RPC falls back to 'pending' (re-checked by cron), never to silence
@@ -173,7 +178,10 @@ async def _onchain(sig: str, wallet: str, mint: str, budget: float = 40) -> str:
                     max(1, end - time.monotonic()))
             except Exception:
                 return "pending"  # can't see the details yet: don't claim a buy
-            return "ok" if bought(tx, wallet, mint) else "failed"
+            if tx is None:  # RPCs often return null for a few seconds after confirming: keep waiting
+                await asyncio.sleep(2.5)
+                continue
+            return "ok" if bought(tx, wallet, mint, min_raw) else "failed"
         await asyncio.sleep(2.5)
     return "pending"
 
@@ -185,20 +193,21 @@ async def _done(oid: str, sig: str) -> dict:
     o = await _order(oid)
     if await store._cmd("SET", f"done:{oid}", "1", "NX", "EX", 600) != "OK":
         raise Refused("This order was already recorded.")
-    state = await _onchain(sig, o["wallet"], o["mint"])
+    state = await _onchain(sig, o["wallet"], o["mint"], min_raw=o.get("min_raw") or 1)
     scan = [("🔎 View on Solscan", f"https://solscan.io/tx/{sig}")]
     await policy.settle(o["chat"], oid)
     if state == "ok":
         await store.lpush(f"log:{o['chat']}", {"ts": int(time.time()), "ticker": o["ticker"], "usd": o["usd"], "sig": sig}, keep=50)
         await store.delete(f"order:{oid}")
         text, kb = f"✅ Bought: ${o['usd']:,.2f} of {o['ticker']}. Confirmed on Solana.", [scan, [("👛 My portfolio", "pf:me")]]
-    elif state == "failed":
-        await store.delete(f"done:{oid}")
+    elif state == "failed":  # the order ends here: a retry is a new order that counts against the limit again
+        await store.delete(f"order:{oid}")
         await policy.release(o["chat"], o["usd"])
         text, kb = f"❌ The {o['ticker']} swap didn't go through on Solana. No stock was bought. Try again from the bot.", [scan]
     else:  # re-checked by the 5-minute cron until it lands or fails (see alerts.recheck_pending)
         await store.delete(f"order:{oid}")
-        await store.lpush("pendsig", {"sig": sig, "chat": o["chat"], "wallet": o["wallet"], "mint": o["mint"], "ticker": o["ticker"],
+        await store.lpush("pendsig", {"sig": sig, "chat": o["chat"], "wallet": o["wallet"], "mint": o["mint"],
+                                      "min_raw": o.get("min_raw") or 1, "ticker": o["ticker"],
                                       "usd": o["usd"], "ts": int(time.time())}, keep=500)
         text, kb = (f"⏳ Your {o['ticker']} swap was sent but isn't confirmed yet. I'll message you when it lands. "
                     "Don't buy again until then."), [scan, [("🧾 Recent trades", "go:log")]]

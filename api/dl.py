@@ -89,7 +89,14 @@ async def _start_sign(q: dict) -> str:
     from api import order
     oid = q.get("o", "")
     try:
-        o = await order._order(oid)
+        try:
+            o = await order._order(oid)
+        except order.Refused:
+            chat = await store.get(f"ochat:{oid}")
+            if chat:
+                await _tell(chat, "⌛ That buy order expired (they last 10 minutes). Start a new one.",
+                            [[("💸 Buy (real money)", "go:trade")]])
+            raise
         link = ((await store.get(f"wallet:{o['chat']}")) or {}).get("dl")
         if not link or (await store.get(f"wallet:{o['chat']}"))["pubkey"] != o["wallet"]:
             return _page("Open the web page instead", "This wallet wasn't linked for one-tap approvals.",
@@ -114,6 +121,10 @@ async def _signed(q: dict) -> str:
     except order.Refused as e:
         if await store.get(f"done:{oid}"):
             return _page("Already sent", "This buy was already sent. The bot has the result.")
+        chat = await store.get(f"ochat:{oid}")
+        if chat:
+            await _tell(chat, "⌛ That buy order expired before your wallet replied, so nothing was sent. Start a new one.",
+                        [[("💸 Buy (real money)", "go:trade")]])
         return _page("Order expired", str(e) + " Nothing was sent.", go=None)
     if await store.get(f"done:{oid}"):  # this reply already went through once (page reloaded)
         return _page("Already sent", "This buy was already sent. The bot has the result.")

@@ -66,17 +66,21 @@ def verify_session(session: str, pubkey: str) -> bool:
     A forged connect reply can't produce it, so this proves the wallet is theirs."""
     from nacl.exceptions import BadSignatureError
     from nacl.signing import VerifyKey
+    from urllib.parse import urlparse
     try:
         pk = b58decode(pubkey)
         if len(pk) != 32:
             return False
         data = json.loads(VerifyKey(pk).verify(b58decode(session)))
-    except (BadSignatureError, ValueError, TypeError):
+        if not isinstance(data, dict) or str(data.get("chain", "solana")).lower() != "solana":
+            return False
+        app = data.get("app_url")
+        if app is None:
+            return True
+        host = lambda u: (urlparse(u if "://" in u else "https://" + u).hostname or "").lower()
+        return host(str(app)) == host(app_url())
+    except (BadSignatureError, Exception):
         return False
-    if data.get("chain", "solana") != "solana":
-        return False
-    app = data.get("app_url")
-    return app is None or app.rstrip("/") == app_url()
 
 
 ERRORS = {  # wallet deeplink error codes -> plain words

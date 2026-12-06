@@ -587,6 +587,7 @@ async def _confirm(rest: str, chat: int):
         return _ok("🛑 " + why, [[("🏠 Menu", "menu:home")]])
     try:
         await store.set(f"order:{oid}", order, ttl=600)
+        await store.set(f"ochat:{oid}", chat, ttl=3600)  # lets an expired order still be reported in Telegram
     except Exception:
         await policy.release(chat, amt)
         raise
@@ -692,7 +693,7 @@ async def reply_watch(arg: str, chat: int):
         return _ok(NO_STORE)
     await tick(chat, "watch")
     return _ok(f"👁 Watching {t}. I'll message you when it moves ±{p:g}% in 24h.\nChange it: /watch {t} 3",
-               [[("📋 My alerts", "menu:alerts"), ("🗑 Unwatch", f"unw:{t}")]])
+               [[("📋 My alerts", "menu:alerts"), ("🗑 Unwatch", f"unwq:{t}")]])
 
 
 async def reply_target(arg: str, chat: int):
@@ -779,10 +780,10 @@ async def reply_subscribe(arg: str, chat: int):
         logging.exception("subscribe lookup failed")
         return _ok(NO_STORE)
     if h is None or h != int(h) or not 0 <= h <= 23:
-        return _ok("Pick a time below.", HOURS)
+        return _ok("Pick a time below.", HOURS + [[("👀 See a sample", "brief:sample")]])
     try:
         if tz is None:
-            return _ok(TZ_ASK, TZ_PICK)
+            return _ok(TZ_ASK, TZ_PICK + [[("👀 See a sample first", "brief:sample")]])
         await store.hset("sub:daily", str(chat), {"m": (int(h) * 60 - int(tz)) % 1440})  # stored in UTC
         b = alerts.build_brief(await coingecko.universe(), await store.hgetall(f"watch:{chat}"))
     except Exception:
@@ -1330,8 +1331,11 @@ def build_dispatcher():
                 except TelegramBadRequest:
                     pass
             out = await task
-            if out is None or not hasattr(msg, "edit_text"):
+            if out is None:
                 raise LookupError(q.data)
+            if not hasattr(msg, "edit_text"):  # messages older than 48h arrive as inaccessible: answer with a new one
+                await q.bot.send_message(chat, fmt(out[0]), reply_markup=kbd(out[1]), link_preview_options=nopreview)
+                return
             body = fmt(out[0])
             if new or (photo and len(body) > 1000):  # captions hold 1024 chars; longer screens get a new message
                 await msg.answer(body, reply_markup=kbd(out[1]), link_preview_options=nopreview)

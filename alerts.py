@@ -207,7 +207,10 @@ async def recheck_pending(bot) -> int:
             except Exception:
                 keep.append(it)
                 continue
-            if it.get("mint") and not order.bought(tx, it["wallet"], it["mint"]):
+            if tx is None:  # not visible yet: try again next run
+                keep.append(it)
+                continue
+            if it.get("mint") and not order.bought(tx, it["wallet"], it["mint"], it.get("min_raw") or 1):
                 await policy.release(it["chat"], it["usd"])
                 await _send(bot, it["chat"], f"❌ That transaction didn't deliver any {it['ticker']}, so I didn't record a buy.", scan)
                 done += 1
