@@ -26,6 +26,7 @@ p,li{color:#c9dccf}a{color:#7ed957}code{background:#132219;padding:1px 6px;borde
 <li><b>Your trades</b>: ticker, amount and the Solana transaction signature, for <code>/log</code>. Your daily spending total, for the daily limit.</li>
 <li><b>Recent chat messages</b>: your last few plain-language messages and replies, kept for 10 minutes so follow-up questions make sense.</li>
 <li><b>Buy orders</b> in progress, which expire after 10 minutes.</li>
+<li><b>Your answer that you're outside the US</b>, asked once before real trading. The wallet-link and buy pages also check which country your connection comes from, to refuse US connections. That country isn't stored.</li>
 </ul>
 <p>Data is stored in Upstash Redis. The bot runs on Vercel, which keeps standard request logs.</p>
 

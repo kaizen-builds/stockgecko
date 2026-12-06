@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import geo  # noqa: E402
 import runloop  # noqa: E402  (needs ROOT on sys.path)
 
 logging.basicConfig(level=logging.INFO)
@@ -72,6 +73,8 @@ class handler(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(obj).encode())
 
     def do_GET(self):
+        if geo.blocked(self.headers):
+            return self._json(451, {"error": geo.MESSAGE})
         t = parse_qs(urlparse(self.path).query).get("t", [""])[0]
         try:
             c = runloop.run(_get(t)) if t else None
@@ -81,6 +84,8 @@ class handler(BaseHTTPRequestHandler):
         self._json(200, {"msg": c["msg"]}) if c else self._json(404, {"error": "expired"})
 
     def do_POST(self):
+        if geo.blocked(self.headers):
+            return self._json(451, {"error": geo.MESSAGE})
         try:
             n = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(min(n, 4096)))

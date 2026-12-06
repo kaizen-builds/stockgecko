@@ -40,6 +40,7 @@ async function link(name, p, msg) {
 (async () => {
   if (!t) return say("This link is missing its code. Tap Connect in the bot again.");
   const r = await fetch("/api/connect?t=" + encodeURIComponent(t));
+  if (r.status === 451) return say((await r.json()).error);
   if (!r.ok) return say("This link expired. Tap Connect in the bot again.");
   const msg = (await r.json()).msg, list = found();
   if (list.length) list.forEach(([n, p]) => { const b = document.createElement("button"); b.textContent = "Connect " + n; b.onclick = () => link(n, p, msg); $("w").append(b); });

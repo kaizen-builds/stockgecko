@@ -425,6 +425,31 @@ async def reply_basket(arg: str = ""):
     return _ok(text + _foot(NFA), kb)
 
 
+US_GATE = ("🌍 ‹b›One quick check before real money‹/b›\n"
+           "Tokenized stocks aren't offered to US persons or to anyone in the US. "
+           "Research, alerts and practice stay open to everyone.\n\n"
+           "Are you outside the US, and not a US citizen or resident?")
+US_NO = ("Thanks for telling me. Real trading isn't available to US persons, so I won't link a wallet or prepare buys. "
+         "You can still research any stock, set alerts and use 🎮 Practice with pretend money.")
+REAL_KEYS = ("buy", "cfm", "amt", "tbuy", "tb")
+REAL_DATA = ("go:trade", "go:connect", "menu:connect", "disc:wallet")
+
+
+async def non_us(chat: int) -> bool:
+    """The user confirmed once that they are outside the US and not a US person."""
+    try:
+        return bool(await store.get(f"nonus:{chat}"))
+    except Exception:
+        return False
+
+
+def us_gate(then: str = "go:trade"):
+    """Ask once before any real-money step. `then` is where a 'yes' continues (callback data)."""
+    nxt = then if len(f"usy|{then}") <= 64 else "go:trade"
+    return _ok(US_GATE, [[("✅ Yes, I'm outside the US", f"usy|{nxt}")],
+                         [("🇺🇸 No, I'm a US person", "usn"), ("🎮 Practice instead", "go:prac")]])
+
+
 async def reply_trade(arg: str = ""):
     toks = arg.replace(",", " ").split()
     if not toks:
@@ -449,6 +474,8 @@ async def reply_trade(arg: str = ""):
 
 
 async def reply_buy(arg: str, chat: int):
+    if not await non_us(chat):
+        return us_gate("go:trade")
     toks = _amounts(arg).replace(",", " ").split()
     if not toks:
         title, kb = await picker("Pick a stock to buy.", "buy", ":10")
@@ -898,7 +925,7 @@ async def reply_forget(arg: str, chat: int):
         await alerts.purge(chat)
         await store.hdel("sub:daily", str(chat))
         for k in (f"user:{chat}", f"wallet:{chat}", f"paper:{chat}", f"log:{chat}", f"hist:{chat}", f"policy:{chat}",
-                  f"resv:{chat}", f"pend:{chat}", f"amt:{chat}", f"kbclr:{chat}", f"nudge:real:{chat}"):
+                  f"resv:{chat}", f"pend:{chat}", f"amt:{chat}", f"kbclr:{chat}", f"nudge:real:{chat}", f"nonus:{chat}"):
             await store.delete(k)
         for pat in (f"brief:{chat}:*", f"cd:{chat}:*", f"sent:*:{chat}:*", f"trades:{chat}:*", f"cb:{chat}:*"):
             await store.delete_matching(pat)  # dated and per-stock keys too, so nothing is left behind
@@ -967,6 +994,8 @@ APP_URL = os.getenv("APP_URL", "https://stockgecko.vercel.app").rstrip("/")
 
 
 async def reply_connect(arg: str, chat: int):
+    if not await non_us(chat):
+        return us_gate("go:connect")
     try:
         w = await store.get(f"wallet:{chat}")
         if w:
@@ -1102,6 +1131,16 @@ async def route(data: str, chat: int):
     if chat < 0 and (k in ("buy", "cfm", "amt", "tbuy", "tb", "pbuy", "pb", "ps", "psq", "prst", "pf", "disc")
                      or data in ("go:prac", "go:trade", "go:connect", "menu:connect", "menu:portfolio", "go:log")):
         return PRIVATE_MSG, _private_btn()
+    if data.startswith("usy|"):  # confirmed outside the US: remember it, then continue where they were going
+        try:
+            await store.set(f"nonus:{chat}", {"ts": int(time.time())})
+        except Exception:
+            return NO_STORE, NAV
+        return await route(data[4:], chat)
+    if data == "usn":
+        return US_NO, [[("🎮 Practice", "go:prac"), ("🏠 Menu", "menu:home")]]
+    if (k in REAL_KEYS or data in REAL_DATA) and not await non_us(chat):
+        return us_gate(data)[:2]
     if data == "menu:home":
         return await start_view(chat)
     if data == "menu:more":

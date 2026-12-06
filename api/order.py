@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import geo  # noqa: E402
 import runloop  # noqa: E402  (needs ROOT on sys.path)
 
 logging.basicConfig(level=logging.INFO)
@@ -284,6 +285,8 @@ class handler(BaseHTTPRequestHandler):
             self._json(500, {"error": "Something went wrong. Try again."})
 
     def do_GET(self):
+        if geo.blocked(self.headers):
+            return self._json(451, {"error": geo.MESSAGE})
         self._run(_get(parse_qs(urlparse(self.path).query).get("o", [""])[0]))
 
     def do_POST(self):
@@ -292,6 +295,8 @@ class handler(BaseHTTPRequestHandler):
             oid, pub, sig = b["o"], b.get("pubkey", ""), b.get("signature")
         except Exception:
             return self._json(400, {"error": "bad request"})
-        if sig is not None:
+        if sig is not None:  # already signed and sent by the wallet: record it so the user hears the result
             return self._run(_done(oid, sig)) if SIG_RE.match(str(sig)) else self._json(400, {"error": "bad signature"})
+        if geo.blocked(self.headers):  # never build a swap for a US connection
+            return self._json(451, {"error": geo.MESSAGE})
         self._run(_build(oid, pub))

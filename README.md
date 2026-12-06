@@ -229,6 +229,7 @@ your wallet shows the swap  →  you approve
 | Stale data | No buys or practice fills on prices older than 10 minutes | A buy must match today's market |
 | Double taps | Same button within 4 seconds runs once; one confirm at a time | No accidental second order |
 | Regions | Every buy screen says xStocks aren't offered to US persons, UK, Canada, Australia | The issuer's restriction, stated up front |
+| US block | Before the first wallet link or buy, you confirm you're outside the US and not a US person. The wallet-link and sign pages also refuse US connections (Vercel's IP country). Research and practice stay open | Tokenized stocks aren't offered in the US |
 
 ---
 

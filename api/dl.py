@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import geo  # noqa: E402
 import runloop  # noqa: E402  (needs ROOT on sys.path)
 
 logging.basicConfig(level=logging.INFO)
@@ -183,6 +184,8 @@ class handler(BaseHTTPRequestHandler):
         fn = {"c": _connected, "s": _start_sign, "d": _signed}.get(q.get("k", ""))
         if not fn:
             return self._html(_page("Not found", "Open StockGecko in Telegram."))
+        if q.get("k") in ("c", "s") and geo.blocked(self.headers):  # no wallet link, no swap for a US connection
+            return self._html(_page("Not available in the US", geo.MESSAGE, go=None))
         try:
             self._html(runloop.run(fn(q)))
         except Exception:
