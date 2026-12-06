@@ -35,11 +35,13 @@ Research, the token-vs-stock check, practice, and a real $1.50 TSLA buy confirme
 
 ## Screenshots
 
-<!-- add 3–4 images: /premium NVDA, research, the practice P&L card, the real buy on Solscan -->
+| Top movers, live from CoinGecko | Research: six checks in code, AI writes the summary |
+|---|---|
+| ![Top movers](docs/screenshots/01-top-movers.png) | ![NVDA research](docs/screenshots/02-research.png) |
+| **Token vs real stock:** NVDA token 2.43% under the real close | **Real buy:** $1.50 of TSLA, "confirmed" only after the on-chain check |
+| ![Token vs real stock](docs/screenshots/03-token-vs-stock.png) | ![Real TSLA buy](docs/screenshots/04-real-buy-tsla.png) |
 
-| Token vs real stock | Research | Practice card | Real buy |
-|---|---|---|---|
-| *(screenshot)* | *(screenshot)* | *(screenshot)* | Real buys on Solscan: [NVDA](https://solscan.io/tx/9D1SCvieNQwuJ4PrhxKGznvF3JomkRrGknpoiyZNV5jBSEuXMikzRTgH3nL4T1Tz6xjzyBdTfThrC34vdeUUT9E) · [TSLA](https://solscan.io/tx/HKNT6CU3EykTMEodoqNgiufyC9EZo9L3aNYCyyr91KUEyC9KZa26bckZFQbJwzKctuCuFwKNKC1JMMeuA5vUShn) |
+Real buys on Solscan: [NVDA, $2](https://solscan.io/tx/9D1SCvieNQwuJ4PrhxKGznvF3JomkRrGknpoiyZNV5jBSEuXMikzRTgH3nL4T1Tz6xjzyBdTfThrC34vdeUUT9E) · [TSLA, $1.50](https://solscan.io/tx/HKNT6CU3EykTMEodoqNgiufyC9EZo9L3aNYCyyr91KUEyC9KZa26bckZFQbJwzKctuCuFwKNKC1JMMeuA5vUShn) ([NVDA buy screenshot](docs/screenshots/05-real-buy-nvda.png))
 
 ---
 
