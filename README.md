@@ -24,7 +24,16 @@
 | 10 | [Decisions](#10-decisions) | Trade-offs I made on purpose. |
 | 11 | [What is true and what is not](#11-what-is-true-and-what-is-not) | Proven, tested, and not yet seen. |
 | 12 | [Run it yourself](#12-run-it-yourself) | Setup and keys. |
-| 13 | [Screenshots](#13-screenshots) | |
+
+---
+
+## Screenshots
+
+<!-- add 3–4 images: /premium NVDA, research, the practice P&L card, the real buy on Solscan -->
+
+| Token vs real stock | Research | Practice card | Real buy |
+|---|---|---|---|
+| *(screenshot)* | *(screenshot)* | *(screenshot)* | *(Solscan link)* |
 
 ---
 
@@ -91,7 +100,7 @@ CoinGecko's own RWA guide says tokenized data is the on-chain price and that the
 What it shows:
 
 - **On every stock card:** `⚖️ Real NVDA $138.81 (Fri close, Finnhub): token -3.18% discount`
-- **`/premium`:** the 20 most traded xStocks, biggest gap first.
+- **`/premium`:** the 8 biggest gaps among the 20 most traded xStocks.
 - **`/premium NVDA`:** both prices, the gap in plain words, and *All tokenized NVDA (14 tokens, CoinGecko RWA)*, which tells you whether the gap is xStocks-specific or shared by every issuer.
 - **Alerts:** one tap at ±2%. Checked every 5 minutes, at most once per stock every 6 hours.
 
@@ -217,6 +226,9 @@ your wallet shows the swap  →  you approve
 
 ## 10. Decisions
 
+<details>
+<summary>Six trade-offs: no custody, no sell button, AI for words only, and more</summary>
+
 1. **No custody.** Bots like Trojan hold a key per user so trades are one tap. That model makes a solo builder responsible for everyone's funds, so StockGecko asks for a wallet approval on every real buy and offers practice mode for the one-tap feel.
 2. **No sell button.** Selling stays in your wallet. Fewer money paths, fewer ways to get it wrong.
 3. **AI for words only.** The model chooses tools and phrases results. The research note is rejected if it contains a digit.
@@ -224,9 +236,14 @@ your wallet shows the swap  →  you approve
 5. **Finnhub over a free issuer feed.** The issuer's own price isn't an independent check on its token.
 6. **One 5-minute tick from an outside scheduler.** GitHub's scheduler ran "every 5 minutes" every 6 to 8 hours in practice. It stays as a backup, and every alert is claimed once so overlapping runs can't double-send.
 
+</details>
+
 ---
 
 ## 11. What is true and what is not
+
+<details>
+<summary>What's been observed live, what's only tested, and what hasn't happened yet</summary>
 
 > **Important.** This chapter separates what has been seen working from what has only been tested.
 
@@ -240,6 +257,8 @@ your wallet shows the swap  →  you approve
 | A real swap landing on Solscan | **Not yet observed**, pending a funded test |
 | Solflare deeplink session format | **Not yet observed** with a real Solflare app; the web link page is the fallback |
 | Phantom's "new domain" warning on the approve page | **Expected** until Phantom reviews the domain |
+
+</details>
 
 ---
 
@@ -261,17 +280,11 @@ For production: deploy to Vercel, set the variables below, open `/api/webhook?re
 | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Alerts, orders, practice |
 | `SERV_API_KEY` | Plain-language chat |
 | `FINNHUB_API_KEY` | Real stock prices for premiums |
-| `JUPITER_API_KEY` | Swaps (free server key) |
-| `SOLANA_RPC_URL` | Balances and swaps |
+| `JUPITER_API_KEY` | Optional. Free server key; without it, Jupiter's older keyless endpoint is used |
+| `SOLANA_RPC_URL` | Optional. Defaults to the public Solana mainnet RPC |
 | `CRON_SECRET`, `APP_URL`, `BOT_USERNAME` | Scheduler and links |
 
 No keys are in this repository; `.env` is gitignored.
-
----
-
-## 13. Screenshots
-
-<!-- add 2–4: /premium NVDA, research, practice card, the Solscan buy -->
 
 ---
 
