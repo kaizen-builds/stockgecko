@@ -510,7 +510,7 @@ def _cash(v: float) -> str:
 async def reply_practice(arg: str, chat: int):
     """Practice mode: pretend $1,000, instant fills at the CoinGecko price. No wallet, no real money."""
     toks = _amounts(arg).replace(",", " ").split()
-    if toks and toks[0].lower() not in ("buy", "sell", "reset"):
+    if toks and toks[0].lower() not in ("buy", "sell", "reset", "card"):
         toks = ["buy"] + toks  # "practice NVDA 50" means a practice buy
     try:
         if toks and toks[0].lower() == "buy":
@@ -540,6 +540,17 @@ async def reply_practice(arg: str, chat: int):
             return _ok(f"🎮 ‹b›Practice sell filled‹/b›\nSold {what} of {r['ticker']} ({_fmt_units(r['units'])}) at {usd(r['price'])} "
                        f"for ${r['value']:,.2f}\n{face} Result: {_cash(r['pnl'])}\nPractice cash: ${r['cash']:,.2f}" + _foot(),
                        [[("🎮 My practice", "go:prac")]])
+        if toks and toks[0].lower() == "card":
+            v = await paper.view(chat)
+            rows = [{"ticker": r["ticker"], "value_usd": r["value"], "pnl_pct": r["pnl_pct"], "units": r["units"]}
+                    for r in v["rows"] if r["value"] is not None]
+            if not rows:
+                return _ok("🎮 Make a practice trade first, then share your card.", [[("🎮 My practice", "go:prac")]])
+            data = {"address": "practice", "holdings": rows, "total_value_usd": v["total"], "title": "My practice xStocks",
+                    "badge": "PRACTICE", "head_label": "P&L", "head_usd": v["pnl"], "head_pct": v["pnl_pct"],
+                    "col_label": "P&L", "row_key": "pnl_pct"}
+            return _ok(f"🎮 Your practice card: {_cash(v['pnl'])} ({pct(v['pnl_pct'])}) since start, pretend money.",
+                       [[("🎮 My practice", "go:prac")]], photo=card.render_portfolio_card(data))
         if toks and toks[0].lower() == "reset":
             await paper.reset(chat)
             return _ok(f"🎮 Practice reset. You have {usd(paper.START)} of pretend cash again.",
@@ -570,7 +581,7 @@ async def reply_practice(arg: str, chat: int):
     kb.append([("🎮 Practice-buy a stock", "pbuy:")])
     sells = [(f"Sell {r['ticker']}…", f"psq:{r['ticker']}") for r in v["rows"][:6]]
     kb += [sells[i:i + 3] for i in range(0, len(sells), 3)]
-    kb.append([("🔁 Reset", "prst"), ("🏠 Menu", "menu:home")])
+    kb.append(([("🖼 Share card", "prc")] if v["rows"] else []) + [("🔁 Reset", "prst"), ("🏠 Menu", "menu:home")])
     return _ok("\n".join(lines) + _foot(), kb)
 
 
@@ -670,7 +681,28 @@ def _fmt_units(v) -> str:
     return f"{v:.6g}"
 
 
-async def reply_portfolio(arg: str = ""):
+def apply_pnl(holdings: list, log: list) -> tuple[float, float] | None:
+    """P&L on shares bought through StockGecko: cost from /log, value from CoinGecko. Adds pnl/pnl_pct to holdings.
+    Shares from elsewhere have no known cost and are left out; if some were sold, the count is capped at what's held."""
+    lots = {}
+    for e in log or []:
+        if e.get("units"):
+            l = lots.setdefault(e["ticker"], [0.0, 0.0])
+            l[0] += float(e["units"])
+            l[1] += float(e["usd"])
+    cost_t = val_t = 0.0
+    for h in holdings:
+        l = lots.get(h["ticker"])
+        if not l or not l[0] or h.get("price_usd") is None:
+            continue
+        n = min(h["units"], l[0])
+        cost, val = l[1] * n / l[0], n * h["price_usd"]
+        h["pnl"], h["pnl_pct"] = val - cost, (val - cost) / cost * 100 if cost else None
+        cost_t, val_t = cost_t + cost, val_t + val
+    return (val_t - cost_t, (val_t - cost_t) / cost_t * 100) if cost_t else None
+
+
+async def reply_portfolio(arg: str = "", log: list | None = None):
     addr = (arg or "").strip().split()[0] if (arg or "").strip() else ""
     if not addr:
         return _ok("Usage: /portfolio <solana_address>\nOr just paste a Solana wallet address.")
@@ -699,6 +731,13 @@ async def reply_portfolio(arg: str = ""):
         lines.append(f"24h  {sign}{usd(abs(d_usd))}  {pct(d_pct)}")
     else:
         lines.append(f"24h  {pct(r.get('blended_24h_pct'))}")
+    pnl = apply_pnl(holdings, log) if log else None
+    if pnl:
+        lines.append(f"P&L on stocks bought with StockGecko  {_cash(pnl[0])}  {pct(pnl[1])}")
+        for h in holdings:
+            if h.get("pnl") is not None:
+                lines.append(f"   {h['ticker']} {_cash(h['pnl'])} ({pct(h['pnl_pct'])})")
+        r = {**r, "head_label": "P&L", "head_usd": pnl[0], "head_pct": pnl[1], "col_label": "P&L", "row_key": "pnl_pct"}
     photo = card.render_portfolio_card(r)
     return _ok("\n".join(lines) + _foot(), photo=photo)
 
@@ -715,7 +754,13 @@ async def reply_portfolio_chat(arg: str, chat: int):
         if not w:
             return _ok("Link your wallet to see your tokenized stocks, or paste any Solana address.", [[("🔗 Link wallet", "go:connect")]])
         arg = w["pubkey"]
-    msg, kb, rep, photo = await reply_portfolio(arg)
+        try:
+            log = await store.lrange(f"log:{chat}")
+        except Exception:
+            log = None
+    else:
+        log = None
+    msg, kb, rep, photo = await reply_portfolio(arg, log)
     if photo and BOT_USERNAME:
         from urllib.parse import quote
         kb = [*kb, [("📤 Share", "https://t.me/share/url?url=" + quote(f"https://t.me/{BOT_USERNAME}") + "&text=" + quote("My tokenized stock portfolio on StockGecko 🦎"))]]
@@ -1370,7 +1415,7 @@ def build_dispatcher():
             try:
                 await m.answer_photo(
                     BufferedInputFile(photo, filename="xstocks-portfolio.png"),
-                    caption=fmt("My xStocks • 24h"),
+                    caption=fmt(f"🦎 Made with @{BOT_USERNAME}"),
                 )
             except Exception:
                 logging.exception("send_photo failed")
@@ -1421,6 +1466,17 @@ def build_dispatcher():
         msg = q.message
         chat = msg.chat.id if msg else q.from_user.id
         out = None
+        if q.data in ("prc", "pf:card"):  # answers with a picture, so it can't edit the message in place
+            try:
+                res = await (reply_practice("card", chat) if q.data == "prc" else reply_portfolio_chat("", chat))
+                await q.bot.send_message(chat, fmt(res[0]), reply_markup=kbd(res[1]), link_preview_options=nopreview)
+                if res[3]:
+                    await q.bot.send_photo(chat, BufferedInputFile(res[3], filename="stockgecko-card.png"),
+                                           caption=fmt(f"🦎 Made with @{BOT_USERNAME}"))
+            except Exception:
+                logging.exception("card callback failed")
+                await q.bot.send_message(chat, fmt(ERR))
+            return
         try:  # the same button tapped twice in a row runs once
             mid = getattr(msg, "message_id", 0)
             if await store._cmd("SET", f"cb:{chat}:{mid}:{(q.data or '')[:60]}", "1", "NX", "EX", 4) != "OK":

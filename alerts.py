@@ -255,7 +255,9 @@ async def recheck_pending(bot) -> int:
                 await _send(bot, it["chat"], f"❌ Your {it['ticker']} buy didn't go through. No stock was bought.", scan)
                 done += 1
                 continue
-            await store.lpush(f"log:{it['chat']}", {"ts": it["ts"], "ticker": it["ticker"], "usd": it["usd"], "sig": it["sig"]}, keep=50)
+            units = order.received(tx, it["wallet"], it["mint"]) / 10 ** int(it.get("decimals") or 0) if it.get("decimals") else None
+            await store.lpush(f"log:{it['chat']}", {"ts": it["ts"], "ticker": it["ticker"], "usd": it["usd"], "sig": it["sig"],
+                                                    "units": units}, keep=50)
             await _send(bot, it["chat"], f"✅ Your ${it['usd']:,.2f} {it['ticker']} buy is confirmed on Solana.", scan)
             done += 1
         elif time.time() - it["ts"] < 3600:

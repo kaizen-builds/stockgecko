@@ -144,6 +144,21 @@ async def _build(oid: str, pubkey: str) -> dict:
     return {"tx": tx}
 
 
+def received(tx: dict | None, wallet: str, mint: str) -> int:
+    """Raw units of the stock this transaction added to the wallet (0 if none)."""
+    if not tx:
+        return 0
+    meta = tx.get("meta") or {}
+
+    def raw(r):
+        try:
+            return int(float(((r.get("uiTokenAmount") or {}).get("amount")) or 0))
+        except (TypeError, ValueError):
+            return 0
+    held = lambda rows: sum(raw(r) for r in rows or [] if r.get("owner") == wallet and r.get("mint") == mint)
+    return max(0, held(meta.get("postTokenBalances")) - held(meta.get("preTokenBalances")))
+
+
 def bought(tx: dict | None, wallet: str, mint: str, min_raw: int = 1) -> bool:
     """True only if this confirmed transaction was signed by the wallet AND raised its balance of the stock
     by at least the guaranteed minimum (raw units)."""
@@ -164,6 +179,9 @@ def bought(tx: dict | None, wallet: str, mint: str, min_raw: int = 1) -> bool:
         return sum(raw(r) for r in rows or [] if r.get("owner") == wallet and r.get("mint") == mint)
     meta = tx.get("meta") or {}
     return held(meta.get("postTokenBalances")) - held(meta.get("preTokenBalances")) >= max(1, int(min_raw or 1))
+
+
+_LAST_RAW: dict = {}  # sig -> raw units received, read by _done for the trade log
 
 
 async def _onchain(sig: str, wallet: str, mint: str, budget: float = 40, min_raw: int = 1) -> str:
@@ -189,6 +207,7 @@ async def _onchain(sig: str, wallet: str, mint: str, budget: float = 40, min_raw
             if tx is None:  # RPCs often return null for a few seconds after confirming: keep waiting
                 await asyncio.sleep(2.5)
                 continue
+            _LAST_RAW[sig] = received(tx, wallet, mint)
             return "ok" if bought(tx, wallet, mint, min_raw) else "failed"
         await asyncio.sleep(2.5)
     return "pending"
@@ -205,7 +224,9 @@ async def _done(oid: str, sig: str) -> dict:
     scan = [("🔎 View on Solscan", f"https://solscan.io/tx/{sig}")]
     await policy.settle(o["chat"], oid)
     if state == "ok":
-        await store.lpush(f"log:{o['chat']}", {"ts": int(time.time()), "ticker": o["ticker"], "usd": o["usd"], "sig": sig}, keep=50)
+        units = _LAST_RAW.pop(sig, 0) / 10 ** int(o.get("decimals") or 0)
+        await store.lpush(f"log:{o['chat']}", {"ts": int(time.time()), "ticker": o["ticker"], "usd": o["usd"], "sig": sig,
+                                               "units": units}, keep=50)
         await store.delete(f"order:{oid}")
         text, kb = f"✅ Bought: ${o['usd']:,.2f} of {o['ticker']}. Confirmed on Solana.", [scan, [("👛 My portfolio", "pf:me")]]
     elif state == "failed":  # the order ends here: a retry is a new order that counts against the limit again
@@ -215,7 +236,7 @@ async def _done(oid: str, sig: str) -> dict:
     else:  # re-checked by the 5-minute cron until it lands or fails (see alerts.recheck_pending)
         await store.delete(f"order:{oid}")
         await store.lpush("pendsig", {"sig": sig, "chat": o["chat"], "wallet": o["wallet"], "mint": o["mint"],
-                                      "min_raw": o.get("min_raw") or 1, "ticker": o["ticker"],
+                                      "min_raw": o.get("min_raw") or 1, "decimals": o.get("decimals"), "ticker": o["ticker"],
                                       "usd": o["usd"], "ts": int(time.time())}, keep=500)
         text, kb = (f"⏳ Your {o['ticker']} swap was sent but isn't confirmed yet. I'll message you when it lands. "
                     "Don't buy again until then."), [scan, [("🧾 Recent trades", "go:log")]]

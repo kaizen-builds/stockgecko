@@ -542,6 +542,9 @@ def _draw(Image, ImageDraw, ImageFont, data: dict, holdings: list, sample: bool,
     if total is None:
         total = sum(h["value_usd"] for h in holdings)
     d_usd, d_pct = change_24h(holdings, data)
+    head_label, col_label, row_key = data.get("head_label", "24h"), data.get("col_label", "24h"), data.get("row_key", "change_24h_pct")
+    if "head_usd" in data:  # P&L cards pass their own headline numbers
+        d_usd, d_pct = data["head_usd"], data.get("head_pct")
 
     def _tracked(xy, text, font, fill, anchor="lt", tracking=2.6):
         widths = [draw.textlength(ch, font=font) for ch in text]
@@ -558,14 +561,14 @@ def _draw(Image, ImageDraw, ImageFont, data: dict, holdings: list, sample: bool,
     serial_font = _font(ImageFont, 15, bold=False, serif=False)
     _tracked((70, 52), "STOCKGECKO", name_font, pal["ink"], anchor="lt", tracking=3.2)
     addr = short_address(str(data.get("address") or ""))
-    if addr:
+    if addr and not data.get("badge"):  # a badge (e.g. PRACTICE) takes that corner
         serial = f"No.  {addr}"
         draw.text((W - 70, 52), serial, font=serial_font, fill=pal["ink"], anchor="rt")
 
     # Title + denomination to the right of the medallion
     tx = 330
     title_font = _font(ImageFont, 28, serif=True, italic=True)
-    draw.text((tx, 96), "My xStocks", font=title_font, fill=pal["text"], anchor="lt")
+    draw.text((tx, 96), data.get("title", "My xStocks"), font=title_font, fill=pal["text"], anchor="lt")
 
     denom_font = _font(ImageFont, 78, serif=True, bold=True)
     draw.text((tx, 124), _usd(total), font=denom_font, fill=pal["denom"], anchor="lt")
@@ -573,15 +576,16 @@ def _draw(Image, ImageDraw, ImageFont, data: dict, holdings: list, sample: bool,
     lab_font = _font(ImageFont, 14, serif=True, italic=True)
     chg_font = _font(ImageFont, 28, serif=True, bold=True)
     pct_font = _font(ImageFont, 24, serif=True, bold=True)
-    draw.text((tx, 220), "24h", font=lab_font, fill=pal["muted"], anchor="lt")
+    draw.text((tx, 220), head_label, font=lab_font, fill=pal["muted"], anchor="lt")
     chg_color = _tone(d_usd if d_usd is not None else d_pct)
-    draw.text((tx + 42, 212), _usd(d_usd, signed=True), font=chg_font, fill=chg_color, anchor="lt")
-    dx = tx + 42 + draw.textlength(_usd(d_usd, signed=True), font=chg_font) + 18
+    lx = tx + max(42, draw.textlength(head_label, font=lab_font) + 12)
+    draw.text((lx, 212), _usd(d_usd, signed=True), font=chg_font, fill=chg_color, anchor="lt")
+    dx = lx + draw.textlength(_usd(d_usd, signed=True), font=chg_font) + 18
     draw.text((dx, 214), _pct(d_pct), font=pct_font, fill=chg_color, anchor="lt")
 
-    if sample:
+    if sample or data.get("badge"):
         badge_font = _font(ImageFont, 13, serif=True, bold=True)
-        label = "SAMPLE"
+        label = "SAMPLE" if sample else data["badge"]
         tw = draw.textlength(label, font=badge_font)
         bx, by = W - INNER - tw - 28, 52
         draw.rounded_rectangle((bx, by, bx + tw + 16, by + 22), radius=3, outline=pal["ink"], width=1)
@@ -596,7 +600,7 @@ def _draw(Image, ImageDraw, ImageFont, data: dict, holdings: list, sample: bool,
     head_font = _font(ImageFont, 12, serif=True, italic=True)
     draw.text((left, table_top + 16), "Holdings", font=head_font, fill=pal["muted"], anchor="lm")
     draw.text((right - 170, table_top + 16), "Value", font=head_font, fill=pal["muted"], anchor="rm")
-    draw.text((right, table_top + 16), "24h", font=head_font, fill=pal["muted"], anchor="rm")
+    draw.text((right, table_top + 16), col_label, font=head_font, fill=pal["muted"], anchor="rm")
     draw.line((left, table_top + 28, right, table_top + 28), fill=pal["rule"], width=1)
 
     row_name = _font(ImageFont, 22, serif=True, bold=True)
@@ -613,7 +617,7 @@ def _draw(Image, ImageDraw, ImageFont, data: dict, holdings: list, sample: bool,
         ticker = str(hdg.get("ticker") or "—")
         draw.text((left, cy), ticker, font=row_name, fill=pal["text"], anchor="lm")
         draw.text((right - 170, cy), _usd(hdg.get("value_usd")), font=row_val, fill=pal["text"], anchor="rm")
-        p = hdg.get("change_24h_pct")
+        p = hdg.get(row_key)
         draw.text((right, cy), _pct(p), font=row_pct, fill=_tone(p), anchor="rm")
     draw.line((left, table_bot, right, table_bot), fill=pal["rule"], width=1)
     draw.line((left, table_bot + 3, right, table_bot + 3), fill=pal["rule"], width=2)
