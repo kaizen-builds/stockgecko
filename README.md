@@ -2,7 +2,7 @@
 
 **Tokenized US stocks, researched, priced against the real stock, and bought from your own wallet, inside Telegram.**
 
-[Open the bot](https://t.me/Stockgecko_bot) · [Privacy](https://stockgecko.vercel.app/privacy.html) · Built for Superteam × CoinGecko, *Long Tail: Trading & Financial Markets*
+[▶ Watch the demo (2:54)](https://youtu.be/a6gwJNetdKM) · [Open the bot](https://t.me/Stockgecko_bot) · [Privacy](https://stockgecko.vercel.app/privacy.html) · Built for Superteam × CoinGecko, *Long Tail: Trading & Financial Markets*
 
 `PYTHON` · `AIOGRAM 3` · `VERCEL` · `UPSTASH REDIS` · `COINGECKO API` · `FINNHUB` · `SOLANA` · `JUPITER` · `PHANTOM / SOLFLARE`
 
@@ -26,6 +26,12 @@
 | 12 | [Run it yourself](#12-run-it-yourself) | Setup and keys. |
 
 ---
+
+## Demo
+
+[![StockGecko demo video](https://img.youtube.com/vi/a6gwJNetdKM/hqdefault.jpg)](https://youtu.be/a6gwJNetdKM)
+
+Research, the token-vs-stock check, practice, and a real $1.50 TSLA buy confirmed on Solana, in 2:54.
 
 ## Screenshots
 
