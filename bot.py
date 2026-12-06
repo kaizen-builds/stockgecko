@@ -298,9 +298,11 @@ async def reply_premium(arg: str = "", chat: int = 0):
     if not s:
         return _ok(f"I don't know {tok.upper()}. Try /premium NVDA")
     t = s["ticker"]
+    reference.last_error = ""
     pm = await reference.for_stock(s)
     if not pm:
-        return _ok(f"I don't have a real-stock price for {t} right now.")
+        return _ok(f"I don't have a real-stock price for {t} right now."
+                   + (f"\n(reason: {reference.last_error})" if reference.last_error else ""))
     when = "live" if pm["open"] else f"last close, {datetime.fromtimestamp(pm['ts'], timezone.utc):%a %H:%M} UTC"
     lines = [f"⚖️ ‹b›{t}: token vs real stock‹/b›",
              f"Token {usd(s['price_usd'])} (CoinGecko xStocks)",
