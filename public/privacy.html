@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>StockGecko privacy policy</title><link rel="icon" href="/favicon.png">
+<style>
+body{margin:0;background:#0b1410;color:#e8f3ec;font:16px/1.6 system-ui,sans-serif}
+main{max-width:680px;margin:0 auto;padding:32px 20px 48px}
+h1{font-size:26px;margin:8px 0 4px}h2{font-size:18px;margin:28px 0 8px;color:#7ed957}
+p,li{color:#c9dccf}a{color:#7ed957}code{background:#132219;padding:1px 6px;border-radius:6px}
+.top{display:flex;align-items:center;gap:12px}
+</style></head><body><main>
+<div class="top"><img src="/logo.png" width="48" height="48" style="border-radius:50%" alt=""><h1>StockGecko privacy policy</h1></div>
+<p>Last updated 6 December 2026. StockGecko is a Telegram bot (<a href="https://t.me/Stockgecko_bot">@Stockgecko_bot</a>) for researching tokenized stocks on Solana. This page explains what it stores, why, and how to delete it.</p>
+
+<h2>What StockGecko never has</h2>
+<ul>
+<li>Your private keys or seed phrase. It never asks for them.</li>
+<li>Your funds. Every real trade is approved and signed in your own wallet.</li>
+</ul>
+
+<h2>What it stores, and why</h2>
+<ul>
+<li><b>Your Telegram chat ID</b>, to reply to you and send alerts you set.</li>
+<li><b>Your alerts and settings</b>: watched stocks, price targets, premium alerts, daily-brief time and timezone.</li>
+<li><b>Your practice portfolio</b>: pretend positions and pretend cash.</li>
+<li><b>Your linked wallet's public address</b>, to show your portfolio and prepare buys for it. If you link with a Phantom or Solflare button, it also keeps the session the wallet app returns, plus a key pair used only to exchange encrypted messages with that app. That key pair can't move funds.</li>
+<li><b>Your trades</b>: ticker, amount and the Solana transaction signature, for <code>/log</code>. Your daily spending total, for the daily limit.</li>
+<li><b>Recent chat messages</b>: your last few plain-language messages and replies, kept for 10 minutes so follow-up questions make sense.</li>
+<li><b>Buy orders</b> in progress, which expire after 10 minutes.</li>
+</ul>
+<p>Data is stored in Upstash Redis. The bot runs on Vercel, which keeps standard request logs.</p>
+
+<h2>Who else sees what</h2>
+<ul>
+<li><b>Telegram</b> delivers all messages.</li>
+<li><b>OpenServ</b>, the AI model, receives the text of plain-language messages you send, to write replies. Numbers come from the data sources below, not from the AI.</li>
+<li><b>CoinGecko</b> and <b>Finnhub</b> provide prices. They receive no personal data.</li>
+<li><b>Jupiter</b> and a <b>Solana RPC</b> provider receive your wallet's public address when quoting, checking balances and sending the swap you signed. Transactions on Solana are public by nature.</li>
+<li><b>Phantom</b> or <b>Solflare</b>, if you use them, handle your approvals under their own privacy policies.</li>
+</ul>
+<p>StockGecko doesn't sell data and doesn't show ads.</p>
+
+<h2>Delete your data</h2>
+<ul>
+<li><code>/forget</code> deletes everything stored about you: alerts, brief, practice portfolio, linked wallet, trade log and chat history.</li>
+<li><code>/stop</code> removes all your alerts only.</li>
+<li>Blocking the bot removes your alerts the next time one would be sent.</li>
+</ul>
+
+<h2>Contact</h2>
+<p>Open an issue on <a href="https://github.com/kaizen-builds/stockgecko">GitHub</a>.</p>
+<p style="margin-top:28px;font-size:14px">Not financial advice. Prices: CoinGecko API. Stock prices: Finnhub. Not affiliated with CoinGecko.</p>
+</main></body></html>

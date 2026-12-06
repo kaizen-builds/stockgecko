@@ -37,6 +37,7 @@ HELP_CORE = (
     "/portfolio — your stocks · /log — your trades\n\n"
     "‹b›🔔 Alerts‹/b›\n/watch NVDA 5 — big moves · /target NVDA below 120 — a price\n"
     "/subscribe — daily brief · /alerts — list · /stop — stop all\n\n"
+    "‹b›🔐 Your data‹/b›\n/forget — delete everything I store about you\n\n"
     "Or just ask in plain words, like ‹i›how's NVDA?‹/i›"
 ).replace("‹/b>", "‹/b›")
 HELP_MORE = (HELP_CORE + "\n\n🔐 You approve every trade in your own wallet. I never hold funds or keys."
@@ -69,25 +70,15 @@ BOT_DESCRIPTION = (
     "This bot never holds funds or signs for you. Not financial advice."
 )
 
-BOT_COMMANDS = [
+BOT_COMMANDS = [  # the short list people need; every other command still works when typed (see /help)
     ("start", "Open the menu"),
-    ("top", "Top movers"),
+    ("practice", "Practice with pretend $1,000"),
     ("research", "Smart research on a stock"),
     ("premium", "Token vs real stock price"),
-    ("stock", "Price card for a stock"),
-    ("buy", "Buy in a few taps"),
-    ("practice", "Practice with pretend $1,000"),
-    ("portfolio", "Your tokenized stocks"),
-    ("watch", "Alert me on a big move"),
-    ("target", "Alert me at a price"),
+    ("top", "Top movers"),
     ("alerts", "My alerts"),
-    ("subscribe", "Daily morning brief"),
-    ("connect", "Link your wallet"),
-    ("log", "My recent trades"),
-    ("why", "Stock-specific or sector-wide?"),
-    ("basket", "Build a mix of stocks"),
-    ("stop", "Stop all alerts"),
-    ("help", "How this works"),
+    ("buy", "Buy (real money)"),
+    ("help", "All commands"),
 ]
 
 
@@ -817,6 +808,23 @@ async def reply_unwatch(arg: str, chat: int):
     return _ok(f"Removed every alert on {t} (move watch and price target).", [[("📋 My alerts", "menu:alerts")]])
 
 
+async def reply_forget(arg: str, chat: int):
+    """Delete everything stored about this chat (privacy policy: /forget)."""
+    if arg.strip().lower() != "yes":
+        return _ok("🗑 This deletes everything I store about you: alerts, daily brief, practice portfolio, linked wallet "
+                   "address, trade log and chat history. Your wallet and its funds are untouched.\nSend /forget yes to confirm.")
+    try:
+        await alerts.purge(chat)
+        await store.hdel("sub:daily", str(chat))
+        for k in (f"user:{chat}", f"wallet:{chat}", f"paper:{chat}", f"log:{chat}", f"hist:{chat}", f"policy:{chat}",
+                  f"resv:{chat}", f"pend:{chat}", f"amt:{chat}", f"kbclr:{chat}", f"nudge:real:{chat}"):
+            await store.delete(k)
+    except Exception:
+        logging.exception("forget failed")
+        return _ok(NO_STORE)
+    return _ok("✅ Done. I've deleted everything I stored about you. Send /start any time to begin again.")
+
+
 async def reply_stop(arg: str, chat: int):
     try:
         await alerts.purge(chat)
@@ -898,7 +906,7 @@ async def reply_connect(arg: str, chat: int):
                "No funds move, and I never see your keys. Works for 10 minutes.", kb)
 
 
-CHAT_HANDLERS = {"practice": reply_practice, "paper": reply_practice, "portfolio": reply_portfolio_chat, "log": reply_log, "buy": reply_buy, "trade": reply_buy, "connect": reply_connect, "subscribe": reply_subscribe, "unsubscribe": reply_unsubscribe, "watch": reply_watch, "target": reply_target, "alerts": reply_alerts,
+CHAT_HANDLERS = {"forget": reply_forget, "practice": reply_practice, "paper": reply_practice, "portfolio": reply_portfolio_chat, "log": reply_log, "buy": reply_buy, "trade": reply_buy, "connect": reply_connect, "subscribe": reply_subscribe, "unsubscribe": reply_unsubscribe, "watch": reply_watch, "target": reply_target, "alerts": reply_alerts,
                  "unwatch": reply_unwatch, "stop": reply_stop}
 
 
@@ -911,7 +919,7 @@ def take_amount(toks):
     return (v, t[:-1]) if v and v > 0 else (None, list(toks))
 
 
-PRIVATE_ONLY = {"practice", "paper", "portfolio", "log", "buy", "trade", "connect"}
+PRIVATE_ONLY = {"practice", "paper", "portfolio", "log", "buy", "trade", "connect", "forget"}
 PRIVATE_MSG = "🔒 Wallets, buys and practice are personal, so they only work in a private chat with me."
 
 
