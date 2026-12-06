@@ -31,7 +31,8 @@ HELP_CORE = (
     "‹b›🎮 Practice‹/b>\n/practice — $1,000 of pretend money, live prices\n\n"
     "‹b›📈 Prices‹/b›\n/top — top movers · /stock NVDA — price card\n"
     "/research NVDA — smart research · /why NVDA — own move or sector?\n"
-    "/basket NVDA TSLA AAPL 30 — a mix of stocks\n\n"
+    "/basket NVDA TSLA AAPL 30 — a mix of stocks\n"
+    "/premium — token vs real stock: premiums and discounts\n\n"
     "‹b›💸 Buying (real money)‹/b›\n/connect — link a wallet · /buy NVDA 10 — buy\n"
     "/portfolio — your stocks · /log — your trades\n\n"
     "‹b›🔔 Alerts‹/b›\n/watch NVDA 5 — big moves · /target NVDA below 120 — a price\n"
@@ -72,6 +73,7 @@ BOT_COMMANDS = [
     ("start", "Open the menu"),
     ("top", "Top movers"),
     ("research", "Smart research on a stock"),
+    ("premium", "Token vs real stock price"),
     ("stock", "Price card for a stock"),
     ("buy", "Buy in a few taps"),
     ("practice", "Practice with pretend $1,000"),
@@ -251,13 +253,72 @@ async def reply_stock(arg: str = "", fresh: bool = False):
         lines.append(spark(pts) + "  7d")
     ag = age_line(s.get("last_updated"))
     lines.append(f"Mkt cap {big(s['market_cap_usd'])} · Vol {big(s['volume_24h_usd'])}" + (f" · {ag}" if ag else ""))
+    try:  # vs the real stock: CoinGecko token price against Pyth's Nasdaq/NYSE price
+        import reference
+        pm = await asyncio.wait_for(reference.for_stock(s), 3)
+    except Exception:
+        pm = None
+    if pm:
+        when = "live" if pm["open"] else "last close"
+        lines.append(f"⚖️ Real {t} {usd(pm['price'])} ({when}, Pyth): " + (
+            f"token {pm['premium_pct']:+.2f}% {'premium' if pm['premium_pct'] >= 0 else 'discount'}" if pm["sane"]
+            else "prices far apart, the token may not be 1 share"))
     if fresh and not go_:
         lines.append("✓ Already up to date (refreshed in the last 20s).")
     if (s.get("volume_24h_usd") or 0) < tools.VOL_FLOOR:
         lines.append("⚠️ Thin trading: this price may not be reliable.")
-    kb = [[("🧠 Research", f"rsc:{t}"), ("👁 Watch", f"wat:{t}"), ("🔄", f"stk:{t}:r")],
+    kb = [[("🧠 Research", f"rsc:{t}"), ("⚖️ Premium", f"prm:{t}"), ("👁 Watch", f"wat:{t}"), ("🔄", f"stk:{t}:r")],
           [("🎮 Practice", f"pbuy:{t}"), ("💸 Buy (real money)", f"buy:{t}:10")]]
     return _ok("\n".join(lines) + _foot(), kb)
+
+
+async def reply_premium(arg: str = "", chat: int = 0):
+    """xStock vs real stock. /premium = the biggest gaps; /premium NVDA = one stock in detail."""
+    import reference
+    tok = arg.split()[0] if arg.split() else ""
+    if not tok:
+        try:
+            rows = await reference.all_premiums()
+        except Exception:
+            logging.exception("premiums failed")
+            return _ok("Real-stock prices aren't available right now. Try again in a minute.")
+        if not rows:
+            return _ok("No reference prices right now. Try again in a minute.")
+        live = any(r["open"] for r in rows)
+        lines = ["⚖️ ‹b›Token vs real stock‹/b>".replace("‹/b>", "‹/b›"),
+                 "xStock price (CoinGecko) against the real stock (Pyth). Biggest gaps first."
+                 + ("" if live else "\nUS market closed: compared with the last close.")]
+        for r in rows[:8]:
+            lines.append(f"{'🟢' if r['premium_pct'] >= 0 else '🔴'} {r['ticker']}  {r['premium_pct']:+.2f}%  "
+                         f"token {usd(r['token'])} · stock {usd(r['real'])}")
+        lines.append("🟢 premium = token above the stock · 🔴 discount = below")
+        kb = [[(f"⚖️ {r['ticker']}", f"prm:{r['ticker']}") for r in rows[:4]]]
+        return _ok("\n".join(lines) + _foot(NFA), kb)
+    s = await coingecko.exact(tok)
+    if not s:
+        return _ok(f"I don't know {tok.upper()}. Try /premium NVDA")
+    t = s["ticker"]
+    pm = await reference.for_stock(s)
+    if not pm:
+        return _ok(f"I don't have a real-stock price for {t} right now.")
+    when = "live" if pm["open"] else f"last close, {datetime.fromtimestamp(pm['ts'], timezone.utc):%a %H:%M} UTC"
+    lines = [f"⚖️ ‹b›{t}: token vs real stock‹/b›",
+             f"Token {usd(s['price_usd'])} (CoinGecko xStocks)",
+             f"Stock {usd(pm['price'])} ({when}, Pyth)"]
+    if pm["sane"]:
+        word = "premium" if pm["premium_pct"] >= 0 else "discount"
+        lines.append(f"‹b›{pm['premium_pct']:+.2f}% {word}‹/b›: the token costs {'more' if pm['premium_pct'] >= 0 else 'less'} "
+                     "than one real share.")
+    else:
+        lines.append("The prices are far apart, so the token may not be exactly 1 share. Check the issuer's terms.")
+    ev = await reference.every_issuer(t)
+    if ev:
+        lines.append(f"All tokenized {t} ({ev['tokens']} tokens, CoinGecko RWA): {usd(ev['price'])}")
+    if not pm["open"]:
+        lines.append("Tokens trade 24/7, the stock doesn't: off-hours gaps are normal and close when the market opens.")
+    kb = [[(f"🔔 Alert at ±1%", f"pa:{t}:1"), (f"🔔 ±2%", f"pa:{t}:2"), (f"🔔 ±5%", f"pa:{t}:5")],
+          [("📊 Card", f"stk:{t}"), ("⚖️ All premiums", "go:prem")]]
+    return _ok("\n".join(lines) + _foot(NFA), kb)
 
 
 async def reply_research(arg: str = ""):
@@ -667,7 +728,7 @@ async def reply_portfolio_chat(arg: str, chat: int):
     return msg, kb, rep, photo
 
 
-HANDLERS = {"top": reply_top, "stock": reply_stock, "why": reply_why, "basket": reply_basket, "research": reply_research,
+HANDLERS = {"top": reply_top, "stock": reply_stock, "why": reply_why, "basket": reply_basket, "research": reply_research, "premium": reply_premium,
             "price": reply_stock, "quote": reply_stock}  # people try /price NVDA first
 
 NO_STORE = "I can't reach my storage right now, so I couldn't do that. Try again in a moment."
@@ -726,15 +787,18 @@ async def reply_target(arg: str, chat: int):
 async def reply_alerts(arg: str, chat: int):
     try:
         w, tg = await alerts.listing(chat)
+        pr = await store.hgetall(f"prem:{chat}")
     except Exception:
         logging.exception("alerts listing failed")
         return _ok(NO_STORE)
-    if not w and not tg:
+    if not w and not tg and not pr:
         return _ok("No alerts yet. Tap below to start.", [[("👁 Watch a stock", "go:watch")], [("☀️ Daily brief", "go:sub")]])
     lines = ["Your alerts:"] + [f"👁 {t}  ±{c['pct']:g}% in 24h" for t, c in w.items()]
     lines += [f"🎯 {t}  {c['dir']} {usd(c['level'])}" + (f" · buy ${c['buy']:g} ready" if c.get("buy") else "") for t, c in tg.items()]
+    lines += [f"⚖️ {t}  token ±{c['pct']:g}% vs real stock" for t, c in pr.items()]
     lines.append("Remove: tap below, or /unwatch TICKER. Stop all: /stop")
-    btn = [(f"🗑 Remove {t} watch", f"unwq:{t}") for t in w] + [(f"🗑 Remove {t} target", f"untq:{t}") for t in tg]
+    btn = ([(f"🗑 Remove {t} watch", f"unwq:{t}") for t in w] + [(f"🗑 Remove {t} target", f"untq:{t}") for t in tg]
+           + [(f"🗑 Remove {t} premium", f"unpq:{t}") for t in pr])
     return _ok("\n".join(lines), [btn[i:i + 2] for i in range(0, min(len(btn), 8), 2)]
                + [[("👁 Watch another", "go:watch"), ("☀️ Daily brief", "go:sub")]])
 
@@ -1022,6 +1086,23 @@ async def route(data: str, chat: int):
         elif k == "mute" and rest:
             await store.set(f"cd:{chat}:{rest}", 1, ttl=6 * 3600)
             return f"🔕 {rest} muted for 6h.", NAV
+        elif data == "go:prem":
+            r = await reply_premium("", chat)
+        elif k == "prm" and rest:
+            r = await reply_premium(rest, chat)
+        elif k == "pa" and rest.count(":") == 1:
+            t_, pc_ = rest.split(":")
+            pc_ = _num(pc_)
+            if not pc_ or not await coingecko.exact(t_):
+                return None
+            await alerts.add_prem(chat, t_, pc_)
+            return (f"🔔 I'll message you when the {t_} token trades {pc_:g}% or more above or below the real stock "
+                    "(checked every 5 minutes, at most once per 6 hours).", [[("📋 My alerts", "menu:alerts")]])
+        elif k == "unpq" and rest:
+            return (f"Remove the premium alert on {rest}?", [[("🗑 Yes, remove", f"unp:{rest}"), ("Keep it", "menu:alerts")]])
+        elif k == "unp" and rest:
+            await alerts.remove(chat, rest, ("prem",))
+            return f"Removed the premium alert on {rest}.", [[("📋 My alerts", "menu:alerts")]] + NAV
         elif k in ("unwq", "untq") and rest:
             what = "move watch" if k == "unwq" else "price target"
             return (f"Remove the {what} on {rest}?", [[("🗑 Yes, remove", f"{k[:3]}:{rest}"), ("Keep it", "menu:alerts")]])

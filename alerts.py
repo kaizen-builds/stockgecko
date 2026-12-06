@@ -8,7 +8,7 @@ import store
 import tools
 
 COOLDOWN = 6 * 3600  # one alert per ticker per 6h
-KINDS = ("watch", "target")
+KINDS = ("watch", "target", "prem")  # prem = premium/discount vs the real stock
 
 
 def money(v) -> str:
@@ -79,6 +79,46 @@ async def purge(chat: int) -> None:
 
 async def listing(chat: int) -> tuple[dict, dict]:
     return await store.hgetall(f"watch:{chat}"), await store.hgetall(f"target:{chat}")
+
+
+async def add_prem(chat: int, t: str, pct: float) -> None:
+    await store.hset(f"prem:{chat}", t, {"pct": pct, "last_alert_ts": 0})
+    await store.sadd("idx:prem", str(chat))
+
+
+async def _prem_job(bot, sb) -> int:
+    """Premium/discount alerts: xStock (CoinGecko) vs the real stock (Pyth). No LLM. 6h cooldown per stock."""
+    import reference
+    chats = await store.smembers("idx:prem")
+    if not chats:
+        return 0
+    rows = {r["ticker"]: r for r in await reference.all_premiums()}
+    now, n = time.time(), 0
+    for raw in chats:
+        chat = int(raw)
+        cfg_all = await store.hgetall(f"prem:{chat}")
+        if not cfg_all:
+            await store.srem("idx:prem", raw)
+            continue
+        for t, cfg in cfg_all.items():
+            r = rows.get(t)
+            if not r or abs(r["premium_pct"]) < cfg["pct"] or now - cfg.get("last_alert_ts", 0) < COOLDOWN:
+                continue
+            word = "premium" if r["premium_pct"] > 0 else "discount"
+            when = "" if r["open"] else " (US market closed: vs last close)"
+            text = (f"⚖️ {t} token trades at a {abs(r['premium_pct']):.2f}% {word} to the real stock{when}\n"
+                    f"Token {money(r['token'])} (CoinGecko) · Stock {money(r['real'])} (Pyth)")
+            kb = [[("⚖️ Premiums", "go:prem"), ("📊 Card", f"stk:{t}:n")], [("🗑 Stop this alert", f"unpq:{t}")]]
+            try:
+                await bot.send_message(chat, sb.fmt(text + "\n\n" + sb._foot().strip()), reply_markup=sb.kbd(kb))
+            except Exception as e:
+                if type(e).__name__ == "TelegramForbiddenError":
+                    await purge(chat)
+                    break
+                raise
+            await store.hset(f"prem:{chat}", t, {**cfg, "last_alert_ts": now})
+            n += 1
+    return n
 
 
 async def _watch_chat(bot, sb, chat: int, by: dict, avg: float) -> int:
@@ -244,6 +284,10 @@ async def run_job(job: str, bot) -> str:
             await recheck_pending(bot)
         except Exception:
             logging.exception("pending recheck failed")
+        try:
+            await _prem_job(bot, sb)
+        except Exception:
+            logging.exception("premium alerts failed")
     uni = await cg.universe()
     age = cg.snapshot_age()
     if age is None or age > 600:

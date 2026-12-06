@@ -20,6 +20,16 @@ Tokenized stocks (NVDA, TSLA, SNDK and friends, issued as xStocks) trade on Sola
 - **Portfolio.** `/portfolio` reads your linked wallet and values your xStocks with CoinGecko prices. It also makes a shareable card image.
 - **Log.** `/log` shows what the bot did and what you approved.
 
+## New: token vs real stock (premium tracker)
+
+Built 6 Dec. An xStock trades on Solana around the clock, but the stock it tracks only trades on weekdays. So the token can drift above the real share (a premium) or below it (a discount). StockGecko measures that gap:
+
+- Every stock card shows the real stock's price and the token's premium or discount.
+- `/premium` lists the biggest gaps right now. `/premium NVDA` shows one stock in detail, plus one price across all tokenized NVIDIA tokens from different issuers.
+- One tap sets an alert at ±1%, ±2% or ±5%. It's checked every 5 minutes, with at most one message per stock every 6 hours.
+
+The token price comes from CoinGecko. CoinGecko's tokenized data is the on-chain market price, so the real stock price comes from Pyth's US equity feeds (`Equity.US.NVDA/USD` and so on). It's a free, no-key Solana oracle. When the US market is closed, the bot says the comparison is against the last close. Gaps over 25% are shown as "may not be 1 share" instead of a premium, since that usually means a different share ratio.
+
 ## How the CoinGecko API is used
 
 CoinGecko is the only source of market numbers. Every price, percent change, market cap and volume you see was fetched from CoinGecko in the same request that produced the message. All calls live in `coingecko.py`.
@@ -31,6 +41,7 @@ CoinGecko is the only source of market numbers. Every price, percent change, mar
 | `/coins/{id}` | Finding each token's Solana mint and decimals |
 | `/coins/list?include_platform=true` | Mapping mints to stocks in one call, so `/portfolio` can value a wallet |
 | `/simple/price` | SOL price, only to estimate network fees on the approve page |
+| `/rwas/list`, `/rwas/{id}` | One price across every tokenized version of a stock (xStocks and other issuers), shown with `/premium` |
 
 Things I did to be a good API citizen: the universe is cached for 90 seconds and shared across users, concurrent requests share one in-flight fetch, 429s back off and retry, and if a refresh fails the last good snapshot is served with a note saying how old it is.
 
@@ -50,6 +61,8 @@ The portfolio card's "24h change" is computed from CoinGecko's 24h percentages a
 - **Swaps.** The approve page asks Jupiter for a quote and an unsigned transaction. Before your wallet opens, the page dry-runs it with `simulateTransaction`, checks you have enough USDC and SOL (including rent for a new token account), and compares Jupiter's price against CoinGecko's. If they're more than 10% apart, the order is blocked.
 - **Signing.** Your wallet signs and sends the transaction. The server and the bot never hold a key.
 - **Guard rails.** Per-order and per-day spending limits ($250 and $1,000 by default), a priority fee cap, and orders that expire after 10 minutes.
+
+Pyth (no key) supplies the real stock prices for the premium tracker, through its Hermes API.
 
 ## Stack
 
