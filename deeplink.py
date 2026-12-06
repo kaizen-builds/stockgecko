@@ -61,6 +61,50 @@ def encrypt(dsec: str, wpub: str, obj: dict) -> tuple[str, str]:
     return b58encode(nonce), b58encode(ct)
 
 
+def verify_session(session: str, pubkey: str) -> bool:
+    """Phantom's session is <64-byte ed25519 signature><JSON>, signed by the user's own wallet key.
+    A forged connect reply can't produce it, so this proves the wallet is theirs."""
+    from nacl.exceptions import BadSignatureError
+    from nacl.signing import VerifyKey
+    try:
+        pk = b58decode(pubkey)
+        if len(pk) != 32:
+            return False
+        data = json.loads(VerifyKey(pk).verify(b58decode(session)))
+    except (BadSignatureError, ValueError, TypeError):
+        return False
+    if data.get("chain", "solana") != "solana":
+        return False
+    app = data.get("app_url")
+    return app is None or app.rstrip("/") == app_url()
+
+
+ERRORS = {  # wallet deeplink error codes -> plain words
+    "4001": "You cancelled in your wallet.",
+    "4100": "The wallet says this app isn't connected. Link your wallet again.",
+    "4900": "The wallet is disconnected. Link your wallet again.",
+    "-32000": "The wallet couldn't read the request.",
+    "-32002": "The wallet was busy. Try again.",
+    "-32003": "The wallet rejected the transaction.",
+    "-32603": "The wallet hit an internal error. Try again.",
+}
+
+
+def wallet_error(code: str) -> str:
+    return ERRORS.get(str(code), f"The wallet returned an error ({str(code)[:12]}).")
+
+
+def broadcast_error(text: str) -> str:
+    t = (text or "").lower()
+    if "blockhash" in t:
+        return "The approval took over a minute, so the price quote expired."
+    if "0x1771" in t or "slippage" in t:
+        return "The price moved past your 1.5% limit before it ran."
+    if "insufficient" in t:
+        return "The wallet didn't have enough USDC or SOL when it ran."
+    return "Solana rejected the swap before it ran."
+
+
 def connect_url(wallet: str, dpub: str, token: str) -> str:
     base = WALLETS[wallet][0]
     back = f"{app_url()}/api/dl?k=c&t={token}&w={wallet}"

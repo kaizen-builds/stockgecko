@@ -137,12 +137,30 @@ async def _build(oid: str, pubkey: str) -> dict:
     return {"tx": tx}
 
 
-async def _onchain(sig: str, wallet: str) -> str:
-    """'ok' | 'failed' | 'pending'. Confirmed on Solana and signed by the linked wallet, or it isn't a buy."""
+def bought(tx: dict | None, wallet: str, mint: str) -> bool:
+    """True only if this confirmed transaction was signed by the wallet AND raised its balance of the stock."""
+    if not tx or (tx.get("meta") or {}).get("err"):
+        return False
+    keys = ((tx.get("transaction") or {}).get("message") or {}).get("accountKeys") or []
+    signer = keys[0].get("pubkey") if keys and isinstance(keys[0], dict) else (keys[0] if keys else None)
+    if signer != wallet:
+        return False
+
+    def held(rows):
+        return sum(int(((r.get("uiTokenAmount") or {}).get("amount")) or 0) for r in rows or []
+                   if r.get("owner") == wallet and r.get("mint") == mint)
+    meta = tx.get("meta") or {}
+    return held(meta.get("postTokenBalances")) > held(meta.get("preTokenBalances"))
+
+
+async def _onchain(sig: str, wallet: str, mint: str, budget: float = 40) -> str:
+    """'ok' | 'failed' | 'pending'. ok = confirmed, signed by the linked wallet, and the stock arrived."""
     import tools
-    for _ in range(8):  # about 20s, well inside Vercel's limit
+    end = time.monotonic() + budget  # a slow RPC falls back to 'pending' (re-checked by cron), never to silence
+    while time.monotonic() < end:
         try:
-            st = ((await tools._rpc("getSignatureStatuses", [[sig], {"searchTransactionHistory": True}])) or {}).get("value") or [None]
+            st = ((await asyncio.wait_for(tools._rpc("getSignatureStatuses", [[sig], {"searchTransactionHistory": True}]),
+                                          max(1, end - time.monotonic()))) or {}).get("value") or [None]
             st = st[0]
         except Exception:
             st = None
@@ -150,13 +168,12 @@ async def _onchain(sig: str, wallet: str) -> str:
             return "failed"
         if st and st.get("confirmationStatus") in ("confirmed", "finalized"):
             try:
-                tx = await tools._rpc("getTransaction", [sig, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0,
-                                                                "commitment": "confirmed"}])
-                keys = (((tx or {}).get("transaction") or {}).get("message") or {}).get("accountKeys") or []
-                signer = keys[0].get("pubkey") if keys and isinstance(keys[0], dict) else (keys[0] if keys else None)
-                return "ok" if signer == wallet else "failed"
+                tx = await asyncio.wait_for(tools._rpc("getTransaction", [sig, {
+                    "encoding": "jsonParsed", "maxSupportedTransactionVersion": 0, "commitment": "confirmed"}]),
+                    max(1, end - time.monotonic()))
             except Exception:
-                return "ok"  # status says confirmed; the details call is only a cross-check
+                return "pending"  # can't see the details yet: don't claim a buy
+            return "ok" if bought(tx, wallet, mint) else "failed"
         await asyncio.sleep(2.5)
     return "pending"
 
@@ -168,7 +185,7 @@ async def _done(oid: str, sig: str) -> dict:
     o = await _order(oid)
     if await store._cmd("SET", f"done:{oid}", "1", "NX", "EX", 600) != "OK":
         raise Refused("This order was already recorded.")
-    state = await _onchain(sig, o["wallet"])
+    state = await _onchain(sig, o["wallet"], o["mint"])
     scan = [("🔎 View on Solscan", f"https://solscan.io/tx/{sig}")]
     await policy.settle(o["chat"], oid)
     if state == "ok":
@@ -181,7 +198,7 @@ async def _done(oid: str, sig: str) -> dict:
         text, kb = f"❌ The {o['ticker']} swap didn't go through on Solana. No stock was bought. Try again from the bot.", [scan]
     else:  # re-checked by the 5-minute cron until it lands or fails (see alerts.recheck_pending)
         await store.delete(f"order:{oid}")
-        await store.lpush("pendsig", {"sig": sig, "chat": o["chat"], "wallet": o["wallet"], "ticker": o["ticker"],
+        await store.lpush("pendsig", {"sig": sig, "chat": o["chat"], "wallet": o["wallet"], "mint": o["mint"], "ticker": o["ticker"],
                                       "usd": o["usd"], "ts": int(time.time())}, keep=500)
         text, kb = (f"⏳ Your {o['ticker']} swap was sent but isn't confirmed yet. I'll message you when it lands. "
                     "Don't buy again until then."), [scan, [("🧾 Recent trades", "go:log")]]

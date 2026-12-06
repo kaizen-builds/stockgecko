@@ -82,7 +82,8 @@ async def _jupiter_gap(mint: str, decimals: int | None, amount_usd: float, cg_pr
             return {"error": "empty quote"}
         price = amount_usd / units
         gap = (price - cg_price) / cg_price * 100
-        res = {"jupiter_price_usd": price, "price_gap_pct": gap, "label": "Jupiter quote"}
+        res = {"jupiter_price_usd": price, "price_gap_pct": gap, "label": "Jupiter quote",
+               "min_units": int(q.get("otherAmountThreshold") or q["outAmount"]) / 10 ** decimals}
         if abs(gap) > GAP_WARN_PCT:
             res["warning"] = (
                 f"Jupiter quote differs from CoinGecko price by {gap:+.2f}% "

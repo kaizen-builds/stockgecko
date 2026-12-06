@@ -24,6 +24,10 @@ async def reset(chat: int) -> None:
 
 
 async def _price(symbol: str):
+    try:
+        await coingecko.universe()  # a cold server loads prices first instead of refusing
+    except Exception:
+        pass
     age = coingecko.snapshot_age()
     if age is None or age > 600:
         return None, "My prices aren't fresh right now, so practice fills are paused. Try again in a minute."
@@ -61,7 +65,10 @@ async def _sell(chat: int, symbol: str, frac: float = 1.0) -> dict:
         return {"error": f"You don't hold any {symbol.upper()} in practice."}
     s = await coingecko.find(t)
     if not s or s.get("price_usd") is None:
-        return {"error": f"I don't have a live price for {t} right now. Try again in a minute."}
+        if s is None:  # dropped off CoinGecko's list: close it at what you paid so it isn't stuck
+            s = {"price_usd": p["pos"][t]["cost"] / p["pos"][t]["units"]}
+        else:
+            return {"error": f"I don't have a live price for {t} right now. Try again in a minute."}
     frac = min(max(frac, 0.0), 1.0) or 1.0
     pos = p["pos"][t]
     units, cost = pos["units"] * frac, pos["cost"] * frac

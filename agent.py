@@ -42,6 +42,8 @@ short reason in your own words, from these numbers only
 Single-stock questions ("should I buy X", "is X good", "tell me about X", "analyze X"):
 - Call research. Explain its signals in plain words and mention the suggested alert. Add "Not financial advice".
 
+Never use backticks or code formatting: write examples in plain words.
+For greetings or "what can you do", mention 🎮 Practice with $1,000 of pretend money first.
 If a message is unclear or not about stocks, answer in one short sentence and suggest /help. Do not look up a stock the user didn't name.
 
 Basics (no tool needed; plain words, no numbers):
@@ -140,7 +142,7 @@ async def _ticker_rows(reply: str) -> list:
     for t in re.findall(r"\b[A-Z]{2,6}\b", reply):
         if t in known and t not in seen:
             seen.append(t)
-    return [[(f"📊 {t}", f"stk:{t}:n"), (f"💸 Buy {t}", f"buy:{t}:10:n")] for t in seen[:4]]
+    return [[(f"📊 {t}", f"stk:{t}:n") for t in seen[:3]]] if seen else []  # cards only; buying starts from a card
 
 
 def _json_call(text: str):
@@ -287,7 +289,7 @@ async def ask(user_id: int, text: str) -> tuple[str, list, bytes | None]:
     reply = (reply or "").strip() or FAIL
     reply = "\n".join(l for l in reply.splitlines() if not l.startswith("Data:")).rstrip()
     try:
-        rows = await _ticker_rows(reply)
+        rows = await _ticker_rows(reply) if used else []  # no stock buttons on small talk
     except Exception:
         rows = []
     note = _cg.stale_note()

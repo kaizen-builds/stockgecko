@@ -28,20 +28,17 @@ EXAMPLES = (
 )
 
 HELP_CORE = (
-    "/top [24h|7d|30d] — top movers\n"
-    "/stock TICKER — price, changes, market cap\n"
-    "/research TICKER — smart research + a suggested alert\n"
-    "/practice — trade with pretend $1,000 at live prices\n"
-    "/why TICKER — stock-specific or sector-wide?\n"
-    "/basket T1 T2 [usd] — a mix, with swap links\n"
-    "/buy TICKER [usd] — buy with one confirm"
-)
-HELP_MORE = (HELP_CORE + "\n/portfolio — your linked wallet (or paste any address)"
-             "\n/watch TICKER [PCT] — alert on a 24h move"
-             "\n/target TICKER above|below LEVEL — one-shot price alert"
-             "\n/alerts — list or remove · /stop — stop all"
-             "\n/subscribe — daily brief · /connect — link wallet · /log — trades"
-             "\n\nYou always sign in your own wallet. This desk never holds funds or signs for you."
+    "‹b›🎮 Practice‹/b>\n/practice — $1,000 of pretend money, live prices\n\n"
+    "‹b›📈 Prices‹/b›\n/top — top movers · /stock NVDA — price card\n"
+    "/research NVDA — smart research · /why NVDA — own move or sector?\n"
+    "/basket NVDA TSLA AAPL 30 — a mix of stocks\n\n"
+    "‹b›💸 Buying (real money)‹/b›\n/connect — link a wallet · /buy NVDA 10 — buy\n"
+    "/portfolio — your stocks · /log — your trades\n\n"
+    "‹b›🔔 Alerts‹/b›\n/watch NVDA 5 — big moves · /target NVDA below 120 — a price\n"
+    "/subscribe — daily brief · /alerts — list · /stop — stop all\n\n"
+    "Or just ask in plain words, like ‹i›how's NVDA?‹/i›"
+).replace("‹/b>", "‹/b›")
+HELP_MORE = (HELP_CORE + "\n\n🔐 You approve every trade in your own wallet. I never hold funds or keys."
              "\nData: CoinGecko API. Not affiliated with CoinGecko. Not financial advice.")
 EXPIRED = "That's expired, try again."
 NAV = [("🏠 Menu", "menu:home")]
@@ -186,7 +183,7 @@ def _foot(*extras: str) -> str:
     return "\n\n" + "\n".join(lines)
 
 
-HINT_BASKET = "Change it: /basket NVDA AAPL TSLA 100"
+HINT_BASKET = "Make your own: /basket NVDA TSLA AAPL 30"
 HINT_STOCK = "Or type /stock TICKER, e.g. /stock NVDA."
 HINT_TRADE = "Or type /buy TICKER [usd], e.g. /buy TSLA 10."
 
@@ -235,27 +232,31 @@ async def reply_stock(arg: str = "", fresh: bool = False):
     s = await tools.lookup_stock(arg.split()[0])
     if "error" in s:
         return _ok(s["error"])
+    go_ = True
     if fresh:
-        f, pts = await coingecko.fresh_stock(s["id"])
+        try:  # one live refresh per stock every 20s, however often Refresh is tapped
+            go_ = await store._cmd("SET", f"rf:{s['id']}", "1", "NX", "EX", 20) == "OK"
+        except Exception:
+            go_ = True
+        f, pts = (await coingecko.fresh_stock(s["id"])) if go_ else (None, await coingecko.sparkline(s["id"]))
         s = f or s
     else:
         pts = await coingecko.sparkline(s["id"])
     t = s["ticker"]
-    lines = [f"‹b›{t}‹/b› · {s['name']}", usd(s["price_usd"]),
+    lines = [f"‹b›{t} {usd(s['price_usd'])}‹/b› · {s['name']}",
              f"{_face(s['change_24h_pct'])} {pct(s['change_24h_pct'])} 24h · "
              f"{_face(s['change_7d_pct'])} {pct(s['change_7d_pct'])} 7d · "
              f"{_face(s['change_30d_pct'])} {pct(s['change_30d_pct'])} 30d"]
     if pts:
         lines.append(spark(pts) + "  7d")
-    lines.append(f"Mkt cap {big(s['market_cap_usd'])} · Vol 24h {big(s['volume_24h_usd'])}")
     ag = age_line(s.get("last_updated"))
-    if ag:
-        lines.append(ag)
+    lines.append(f"Mkt cap {big(s['market_cap_usd'])} · Vol {big(s['volume_24h_usd'])}" + (f" · {ag}" if ag else ""))
+    if fresh and not go_:
+        lines.append("✓ Already up to date (refreshed in the last 20s).")
     if (s.get("volume_24h_usd") or 0) < tools.VOL_FLOOR:
         lines.append("⚠️ Thin trading: this price may not be reliable.")
-    kb = [[("🔄 Refresh", f"stk:{t}:r"), ("🧠 Research", f"rsc:{t}"), ("👁 Watch", f"wat:{t}")],
-          [("⚖️ Compare", f"cmp:{t}"), ("🎮 Practice buy", f"pbuy:{t}")],
-          [("💸 Buy (real money)", f"buy:{t}:10")]]
+    kb = [[("🧠 Research", f"rsc:{t}"), ("👁 Watch", f"wat:{t}"), ("🔄", f"stk:{t}:r")],
+          [("🎮 Practice", f"pbuy:{t}"), ("💸 Buy (real money)", f"buy:{t}:10")]]
     return _ok("\n".join(lines) + _foot(), kb)
 
 
@@ -355,7 +356,11 @@ async def reply_basket(arg: str = ""):
     text = "\n".join(lines)
     if default:
         text += "\n" + HINT_BASKET
-    return _ok(text + _foot(NFA), b["buttons"])
+    legs = [l["ticker"] for l in b["legs"]][:5]
+    each = max(1, round((amount or 100) / len(legs)))
+    kb = [[(f"🎮 Practice this basket (${each} each)", f"pbk:{','.join(legs)}:{each}")],
+          [(f"💸 Buy {t} (real)", f"buy:{t}:{min(each, 250)}") for t in legs[:3]]]
+    return _ok(text + _foot(NFA), kb)
 
 
 async def reply_trade(arg: str = ""):
@@ -418,7 +423,10 @@ async def reply_buy(arg: str, chat: int):
         lines.append("Price check unavailable right now.")
     lines.append("You pay in USDC. Keep about 0.003 SOL in the wallet for fees: network under 1¢, plus ~0.002 SOL "
                  "(refundable) the first time you buy a stock, for its token account.")
+    if j.get("min_units"):
+        lines.append(f"You get at least {_fmt_units(j['min_units'])} {t} (1.5% max slippage).")
     lines.append(f"Wallet: {w['pubkey'][:4]}…{w['pubkey'][-4:]}\nYou approve in your own wallet. {NFA}")
+    lines.append("xStocks aren't offered to US persons or in the UK, Canada or Australia. Check they're allowed where you live.")
     lines.append("Tap an amount to get your approve link.")
     amts = [(f"Buy ${a}", f"cfm:{t}:{a}") for a in (5, 10, 25)]
     rows = [amts, [("✏️ Other amount", f"amt:{t}"), ("✖ Cancel", "menu:home")]]
@@ -446,7 +454,7 @@ def _cash(v: float) -> str:
 
 async def reply_practice(arg: str, chat: int):
     """Practice mode: pretend $1,000, instant fills at the CoinGecko price. No wallet, no real money."""
-    toks = arg.replace(",", " ").split()
+    toks = _amounts(arg).replace(",", " ").split()
     if toks and toks[0].lower() not in ("buy", "sell", "reset"):
         toks = ["buy"] + toks  # "practice NVDA 50" means a practice buy
     try:
@@ -499,8 +507,7 @@ async def reply_practice(arg: str, chat: int):
             dot = "🟢" if r["pnl"] >= 0 else "🔴"
             lines.append(f"{head}\n   now ${r['value']:,.2f} · {dot} {_cash(r['pnl'])} ({pct(r['pnl_pct'])})")
     else:
-        lines += ["", f"You have {usd(paper.START)} of pretend cash. Pick a first trade: it fills instantly at the live "
-                      "CoinGecko price. No wallet needed."]
+        lines += ["", "Pick a trade: it fills instantly at the live CoinGecko price. No wallet needed."]
     kb = []
     if not v["rows"]:
         starters = await _liquid_tickers(3)
@@ -590,7 +597,10 @@ async def _confirm(rest: str, chat: int):
               [("🌐 Use the web page instead", f"{APP_URL}/sign.html?o={oid}")]]
     else:
         kb = [[("🔏 Approve in wallet", f"{APP_URL}/sign.html?o={oid}")]]
-    return _ok(f"✅ Order ready: {usd(amt)} of {t}. Valid 10 minutes.\nTap below, check the numbers and approve in your wallet. I never sign for you." + _foot(), kb)
+    mn = (q.get("jupiter") or {}).get("min_units")
+    return _ok(f"✅ Order ready: {usd(amt)} of {t}." + (f" You get at least {_fmt_units(mn)} {t} (1.5% max slippage)." if mn else "")
+               + "\nTap below within 10 minutes. Once your wallet opens, approve within about "
+               "a minute, before the price quote expires. I never sign for you." + _foot(), kb)
 
 
 
@@ -616,7 +626,7 @@ async def reply_portfolio(arg: str = ""):
     if not holdings:
         lines = [f"No tokenized stocks in wallet {addr[:4]}…{addr[-4:]} yet.",
                  "Try one with pretend money first, or buy a stock."]
-        return _ok("\n".join(lines) + _foot(), [[("🎮 Practice $1,000", "go:prac"), ("💸 Buy (real)", "go:trade")]])
+        return _ok("\n".join(lines) + _foot(), [[("🎮 Practice $1,000", "go:prac"), ("💸 Buy (real money)", "go:trade")]])
     lines = ["Portfolio — balances from Solana, values from CoinGecko:"]
     shown = holdings[:15]
     for h in shown:
@@ -658,7 +668,7 @@ async def reply_portfolio_chat(arg: str, chat: int):
 
 HANDLERS = {"top": reply_top, "stock": reply_stock, "why": reply_why, "basket": reply_basket, "research": reply_research}
 
-NO_STORE = "Alerts aren't available right now. Try again in a moment."
+NO_STORE = "I can't reach my storage right now, so I couldn't do that. Try again in a moment."
 
 
 async def reply_watch(arg: str, chat: int):
@@ -722,8 +732,8 @@ async def reply_alerts(arg: str, chat: int):
     lines = ["Your alerts:"] + [f"👁 {t}  ±{c['pct']:g}% in 24h" for t, c in w.items()]
     lines += [f"🎯 {t}  {c['dir']} {usd(c['level'])}" + (f" · buy ${c['buy']:g} ready" if c.get("buy") else "") for t, c in tg.items()]
     lines.append("Remove: tap below, or /unwatch TICKER. Stop all: /stop")
-    btn = [(f"🗑 {t}", f"unw:{t}") for t in w] + [(f"🗑 {t} 🎯", f"unt:{t}") for t in tg]
-    return _ok("\n".join(lines), [btn[i:i + 3] for i in range(0, min(len(btn), 9), 3)]
+    btn = [(f"🗑 Remove {t} watch", f"unwq:{t}") for t in w] + [(f"🗑 Remove {t} target", f"untq:{t}") for t in tg]
+    return _ok("\n".join(lines), [btn[i:i + 2] for i in range(0, min(len(btn), 8), 2)]
                + [[("👁 Watch another", "go:watch"), ("☀️ Daily brief", "go:sub")]])
 
 
@@ -842,6 +852,7 @@ def _private_btn():
 
 async def run(name: str, arg: str, chat: int):
     """Normalize amounts, remember last_amount, offer 'Did you mean X?' before a handler runs."""
+    arg = arg.replace("‹", "").replace("›", "")  # our formatting markers: never from user input
     if chat < 0 and name in PRIVATE_ONLY:  # negative ids are groups: they share one chat id
         return _ok(PRIVATE_MSG, _private_btn())
     if name in ("trade", "basket"):
@@ -891,7 +902,7 @@ async def start_view(chat: int):
 
 MENU = [[("🎮 Try with pretend $1,000", "go:prac")],
         [("📈 Top movers", "menu:top"), ("🔎 Look up a stock", "go:research")],
-        [("💸 Buy for real", "go:trade"), ("🔔 Alerts & brief", "menu:alerts")],
+        [("💸 Buy (real money)", "go:trade"), ("🔔 Alerts & brief", "menu:alerts")],
         [("➕ More", "menu:more")]]
 MORE = [[("👛 Portfolio", "menu:portfolio"), ("🔗 Wallet", "menu:connect")],
         [("🧺 Baskets", "menu:baskets"), ("🧾 Recent trades", "go:log")],
@@ -939,10 +950,10 @@ async def route(data: str, chat: int):
     if data in ("menu:stock", "go:research"):
         out = await picker("Pick a stock to research.", "rsc")
     elif data == "go:trade":
-        out = await picker("💸 ‹b›Real buy‹/b›: pays with USDC from your linked wallet, plus about 0.003 SOL "
+        out = await picker("💸 ‹b›Buy (real money)‹/b›: pays with USDC from your linked wallet, plus about 0.003 SOL "
                            "for network fees. Pick a stock.\n"
                            "Want to try first? Use 🎮 Practice.", "buy", ":10")
-        out = out[0], out[1] + [[("🎮 Practice instead", "go:prac")]]
+        out = out[0], out[1] + [[("🎮 Practice first", "go:prac")]]
     else:
         if k == "top" or data == "menu:top":
             r = await reply_top(rest if k == "top" else "24h")
@@ -985,8 +996,9 @@ async def route(data: str, chat: int):
         elif data == "go:sub":
             tz = (await store.hgetall(f"user:{chat}")).get("tz")
             if tz is None:
-                return TZ_ASK, TZ_PICK + NAV
-            return "☀️ Daily brief: top movers and your watchlist, once a day. Pick a time (your local time).", HOURS + [[("🌍 Change timezone", "go:tz")]] + NAV
+                return TZ_ASK, TZ_PICK + [[("👀 See a sample first", "brief:sample")]] + NAV
+            return ("☀️ Daily brief: top movers and your watchlist, once a day. Pick a time (your local time).",
+                    HOURS + [[("👀 See a sample", "brief:sample"), ("🌍 Change timezone", "go:tz")]] + NAV)
         elif data in ("menu:connect", "go:connect"):
             r = await reply_connect("", chat)
         elif data == "go:log":
@@ -1008,6 +1020,21 @@ async def route(data: str, chat: int):
         elif k == "mute" and rest:
             await store.set(f"cd:{chat}:{rest}", 1, ttl=6 * 3600)
             return f"🔕 {rest} muted for 6h.", NAV
+        elif k in ("unwq", "untq") and rest:
+            what = "move watch" if k == "unwq" else "price target"
+            return (f"Remove the {what} on {rest}?", [[("🗑 Yes, remove", f"{k[:3]}:{rest}"), ("Keep it", "menu:alerts")]])
+        elif k == "pbk" and rest.count(":") == 1:
+            legs, _, each = rest.partition(":")
+            done_, errs = [], []
+            for t_ in legs.split(",")[:5]:
+                res = await paper.buy(chat, t_, _num(each) or 0)
+                (errs if "error" in res else done_).append(t_ if "error" not in res else f"{t_}: {res['error']}")
+            msg = (f"🎮 Practice basket filled: ${each} each of {', '.join(done_)}." if done_ else "🎮 No practice fills.")
+            return msg + ("\n" + "\n".join(errs) if errs else ""), [[("🎮 My practice", "go:prac")]]
+        elif data == "brief:sample":
+            b = alerts.build_brief(await coingecko.universe(), await store.hgetall(f"watch:{chat}"))
+            return (("👀 ‹b›Sample‹/b› of today's brief:\n\n" + b[0]) if b else "Not enough fresh data for a sample right now."), \
+                [[("☀️ Get it daily", "go:sub")]]
         elif k in ("unw", "unt") and rest:
             await alerts.remove(chat, rest, ("watch",) if k == "unw" else ("target",))
             return (f"Removed the {'move watch' if k == 'unw' else 'price target'} on {rest}.",
@@ -1144,7 +1171,8 @@ async def fast_route(text: str):
 
 async def handle_plain_text(user_id: int, text: str) -> tuple[str, list, bytes | None]:
     """Same path as the Telegram text handler, without sending. Never returns empty text."""
-    raw = (text or "").strip()
+    raw = (text or "").replace("‹", "").replace("›", "").strip()
+    text = raw
     if _num(raw.lstrip("$")) is not None:  # answer to "How much USD?"
         try:
             pending = await store.get(f"amt:{user_id}")
@@ -1154,6 +1182,9 @@ async def handle_plain_text(user_id: int, text: str) -> tuple[str, list, bytes |
                 return msg, buttons or [], photo
         except Exception:
             logging.warning("amount reply failed", exc_info=True)
+    if re.fullmatch(r"(hi+|hey+|hello+|yo|gm|sup|start|menu|help|what can you do\??|what do you do\??)[!.?]*", raw.lower()):
+        return ("Hi 🦎 I'm StockGecko. Try ‹b›🎮 Practice‹/b› with $1,000 of pretend money, or ask me something like "
+                "‹i›how's NVDA?‹/i› or ‹i›top movers this week‹/i›."), MENU, None
     if tools.is_solana_address(raw):
         msg, buttons, _, photo = await reply_portfolio(raw)
         return (msg or ERR), buttons or [], photo

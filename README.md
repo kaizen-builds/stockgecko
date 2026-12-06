@@ -53,7 +53,7 @@ The portfolio card's "24h change" is computed from CoinGecko's 24h percentages a
 
 ## Stack
 
-Python and aiogram 3, running as Vercel serverless functions behind a Telegram webhook. Upstash Redis keeps watchlists, targets, orders and settings. GitHub Actions calls a protected `/api/cron` endpoint every 5 minutes for alerts and every 30 minutes for the daily brief. OpenServ is the chat model. Jupiter does swap routing.
+Python and aiogram 3, running as Vercel serverless functions behind a Telegram webhook. Upstash Redis keeps watchlists, targets, orders and settings. GitHub Actions calls a protected `/api/cron` endpoint every 5 minutes for alerts and every 30 minutes for the daily brief. OpenServ is the chat model. Jupiter does swap routing. Set `JUPITER_API_KEY` (a free server key from portal.jup.ag) so swaps use Jupiter's current `api.jup.ag` endpoint.
 
 ## Run it yourself
 

@@ -58,7 +58,7 @@ async def _connected(q: dict) -> str:
     if not c or w not in deeplink.WALLETS or "dsec" not in c:
         return _page("Link expired", "Tap Wallet in the bot to get a fresh link.")
     if q.get("errorCode"):
-        return _page("Not linked", "You cancelled in your wallet. Nothing changed.", go=None)
+        return _page("Not linked", deeplink.wallet_error(q["errorCode"]) + " Nothing changed.", go=None)
     wpub = q.get(deeplink.WALLETS[w][1], "")
     try:
         d = deeplink.decrypt(c["dsec"], wpub, q.get("nonce", ""), q.get("data", ""))
@@ -66,6 +66,13 @@ async def _connected(q: dict) -> str:
     except Exception:
         logging.warning("connect decrypt failed", exc_info=True)
         return _page("Couldn't link", "The wallet's reply didn't check out. Tap Wallet in the bot to try again.", go=None)
+    if not deeplink.verify_session(sess, pub):  # proof the wallet is theirs: its own key signed the session
+        logging.warning("connect session not verified (%s)", w)
+        web = f"{deeplink.app_url()}/connect.html?t={t}"
+        await _tell(c["chat"], "⚠️ I couldn't verify that wallet link, so nothing was linked. "
+                               "Use the web page instead: it proves ownership with a free signature.", [[("🌐 Link on the web", web)]])
+        return _page("Not linked", "I couldn't verify this wallet, so nothing was linked. Use the web page instead.",
+                     go=None, button=("Link on the web", web))
     await store.set(f"wallet:{c['chat']}", {"pubkey": pub, "ts": int(time.time()),
                                             "dl": {"w": w, "dpub": c["dpub"], "dsec": c["dsec"], "wpub": wpub, "session": sess}})
     await store.delete(f"conn:{t}")  # one use
@@ -105,27 +112,39 @@ async def _signed(q: dict) -> str:
     try:
         o = await order._order(oid)
     except order.Refused as e:
-        return _page("Order expired", str(e), go=None)
+        if await store.get(f"done:{oid}"):
+            return _page("Already sent", "This buy was already sent. The bot has the result.")
+        return _page("Order expired", str(e) + " Nothing was sent.", go=None)
+    if await store.get(f"done:{oid}"):  # this reply already went through once (page reloaded)
+        return _page("Already sent", "This buy was already sent. The bot has the result.")
     if q.get("errorCode"):
-        await _tell(o["chat"], f"✖ You cancelled the {o['ticker']} buy in your wallet. Nothing was sent.")
-        return _page("Cancelled", "Nothing was sent. Taking you back to Telegram…")
+        import policy
+        why = deeplink.wallet_error(q["errorCode"])
+        await store.delete(f"order:{oid}")  # a cancelled order frees its share of the daily limit now
+        await policy.settle(o["chat"], oid)
+        await policy.release(o["chat"], o["usd"])
+        await _tell(o["chat"], f"✖ {why} The {o['ticker']} buy wasn't sent.", [[("💸 Buy again", "go:trade")]])
+        return _page("Not sent", f"{why} Taking you back to Telegram…")
     link = ((await store.get(f"wallet:{o['chat']}")) or {}).get("dl") or {}
     try:
         signed = deeplink.b58decode(deeplink.decrypt(link["dsec"], link["wpub"], q.get("nonce", ""), q.get("data", ""))["transaction"])
     except Exception:
         logging.warning("sign decrypt failed", exc_info=True)
-        return _page("Couldn't read the wallet's reply", "Nothing was sent. Try the buy again from the bot.", go=None)
+        await _tell(o["chat"], f"⚠️ I couldn't read your wallet's reply for the {o['ticker']} buy, so nothing was sent.",
+                    [[("🔁 Try again", f"{deeplink.app_url()}/api/dl?k=s&o={oid}")]])
+        return _page("Couldn't read the wallet's reply", "Nothing was sent. Try again from Telegram.", go=None)
     try:
         sig = await tools._rpc("sendTransaction", [base64.b64encode(signed).decode(),
                                                    {"encoding": "base64", "maxRetries": 3, "preflightCommitment": "confirmed"}])
     except Exception as e:
-        logging.warning("broadcast failed: %s", type(e).__name__)
-        slow = "blockhash" in str(e).lower()
-        why = ("The approval took over a minute, so the price quote expired." if slow
-               else "Solana rejected the swap before it ran, usually because the price moved past your limit.")
+        logging.warning("broadcast failed: %s", str(e)[:200])
+        why = deeplink.broadcast_error(str(e))
         await _tell(o["chat"], f"❌ {why} No stock was bought.", [[(f"🔁 Try again", f"{deeplink.app_url()}/api/dl?k=s&o={oid}")]])
         return _page("Not sent", f"{why} Nothing was bought. Tap Try again in Telegram.", go=None)
-    r = await order._done(oid, str(sig))  # confirms on Solana and messages the user in Telegram
+    try:
+        r = await order._done(oid, str(sig))  # confirms on Solana and messages the user in Telegram
+    except order.Refused:
+        return _page("Already sent", "This buy was already sent. The bot has the result.")
     title = {"ok": "Bought ✅", "failed": "Didn't go through"}.get(r.get("state"), "Sent ⏳")
     return _page(title, "Taking you back to Telegram. The bot has the details.")
 

@@ -200,6 +200,18 @@ async def recheck_pending(bot) -> int:
             await _send(bot, it["chat"], f"❌ Your {it['ticker']} swap failed on Solana. No stock was bought.", scan)
             done += 1
         elif st and st.get("confirmationStatus") in ("confirmed", "finalized"):
+            from api import order
+            try:
+                tx = await tools._rpc("getTransaction", [it["sig"], {"encoding": "jsonParsed",
+                                                                     "maxSupportedTransactionVersion": 0, "commitment": "confirmed"}])
+            except Exception:
+                keep.append(it)
+                continue
+            if it.get("mint") and not order.bought(tx, it["wallet"], it["mint"]):
+                await policy.release(it["chat"], it["usd"])
+                await _send(bot, it["chat"], f"❌ That transaction didn't deliver any {it['ticker']}, so I didn't record a buy.", scan)
+                done += 1
+                continue
             await store.lpush(f"log:{it['chat']}", {"ts": it["ts"], "ticker": it["ticker"], "usd": it["usd"], "sig": it["sig"]}, keep=50)
             await _send(bot, it["chat"], f"✅ Your ${it['usd']:,.2f} {it['ticker']} buy is confirmed on Solana.", scan)
             done += 1
