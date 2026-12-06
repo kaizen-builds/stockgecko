@@ -205,7 +205,7 @@ async def _done(oid: str, sig: str) -> dict:
     elif state == "failed":  # the order ends here: a retry is a new order that counts against the limit again
         await store.delete(f"order:{oid}")
         await policy.release(o["chat"], o["usd"])
-        text, kb = f"❌ The {o['ticker']} swap didn't go through on Solana. No stock was bought. Try again from the bot.", [scan]
+        text, kb = f"❌ Your {o['ticker']} buy didn't go through. No stock was bought. Try again from the bot.", [scan]
     else:  # re-checked by the 5-minute cron until it lands or fails (see alerts.recheck_pending)
         await store.delete(f"order:{oid}")
         await store.lpush("pendsig", {"sig": sig, "chat": o["chat"], "wallet": o["wallet"], "mint": o["mint"],

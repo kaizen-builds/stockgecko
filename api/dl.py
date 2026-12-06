@@ -100,8 +100,12 @@ async def _start_sign(q: dict) -> str:
                             [[("💸 Buy (real money)", "go:trade")]])
             raise
         link = ((await store.get(f"wallet:{o['chat']}")) or {}).get("dl")
-        if not link or (await store.get(f"wallet:{o['chat']}"))["pubkey"] != o["wallet"]:
-            return _page("Open the web page instead", "This wallet wasn't linked for one-tap approvals.",
+        cur = (await store.get(f"wallet:{o['chat']}")) or {}
+        if not link or cur.get("pubkey") != o["wallet"]:
+            a, b = o["wallet"], cur.get("pubkey") or ""
+            why = (f"This order is for wallet {a[:4]}…{a[-4:]}, but your linked wallet is now {b[:4]}…{b[-4:]}. Start a new buy."
+                   if b and b != a else f"Wallet {a[:4]}…{a[-4:]} was linked on the web, so approve this one on the web page.")
+            return _page("Open the web page instead", why,
                          go=None, button=("Continue on the web", f"{deeplink.app_url()}/sign.html?o={oid}"))
         tx = (await order._build(oid, o["wallet"]))["tx"]
     except order.Refused as e:

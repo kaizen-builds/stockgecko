@@ -197,7 +197,7 @@ async def recheck_pending(bot) -> int:
         scan = [[("🔎 View on Solscan", f"https://solscan.io/tx/{it['sig']}")]]
         if st and st.get("err"):
             await policy.release(it["chat"], it["usd"])
-            await _send(bot, it["chat"], f"❌ Your {it['ticker']} swap failed on Solana. No stock was bought.", scan)
+            await _send(bot, it["chat"], f"❌ Your {it['ticker']} buy didn't go through. No stock was bought.", scan)
             done += 1
         elif st and st.get("confirmationStatus") in ("confirmed", "finalized"):
             from api import order
@@ -210,9 +210,9 @@ async def recheck_pending(bot) -> int:
             if tx is None:  # not visible yet: try again next run
                 keep.append(it)
                 continue
-            if it.get("mint") and not order.bought(tx, it["wallet"], it["mint"], it.get("min_raw") or 1):
+            if not it.get("mint") or not order.bought(tx, it["wallet"], it["mint"], it.get("min_raw") or 1):
                 await policy.release(it["chat"], it["usd"])
-                await _send(bot, it["chat"], f"❌ That transaction didn't deliver any {it['ticker']}, so I didn't record a buy.", scan)
+                await _send(bot, it["chat"], f"❌ Your {it['ticker']} buy didn't go through. No stock was bought.", scan)
                 done += 1
                 continue
             await store.lpush(f"log:{it['chat']}", {"ts": it["ts"], "ticker": it["ticker"], "usd": it["usd"], "sig": it["sig"]}, keep=50)

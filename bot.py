@@ -1324,6 +1324,12 @@ def build_dispatcher():
         msg = q.message
         chat = msg.chat.id if msg else q.from_user.id
         out = None
+        try:  # the same button tapped twice in a row runs once
+            mid = getattr(msg, "message_id", 0)
+            if await store._cmd("SET", f"cb:{chat}:{mid}:{(q.data or '')[:60]}", "1", "NX", "EX", 4) != "OK":
+                return
+        except Exception:
+            pass
         try:
             data = q.data or ""
             new = data.endswith(":n")  # ":n" = open as a new message so the list stays on screen
