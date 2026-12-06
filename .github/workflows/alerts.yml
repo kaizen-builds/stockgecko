@@ -9,6 +9,8 @@ jobs:
     steps:
       - name: Run watch and target checks
         run: |
+          curl -fsS --max-time 20 "https://stockgecko.vercel.app/api/webhook?warm=1" || true
+          echo
           for job in watch target; do
             curl -fsS --max-time 55 -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
               "https://stockgecko.vercel.app/api/cron?job=$job"

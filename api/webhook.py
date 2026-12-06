@@ -65,6 +65,9 @@ class handler(BaseHTTPRequestHandler):
         got = parse_qs(urlparse(self.path).query).get("register", [""])[0]
         expected = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
         msg = b"stockgecko webhook"
+        if parse_qs(urlparse(self.path).query).get("warm"):  # the 5-minute cron keeps one instance loaded
+            import bot  # noqa: F401  (imports aiogram and the bot so the next real message starts fast)
+            msg = b"warm"
         if expected and hmac.compare_digest(got, expected):  # GET /api/webhook?register=<secret>
             runloop.run(_register(f"https://{self.headers['Host']}/api/webhook"))
             msg = b"webhook registered"

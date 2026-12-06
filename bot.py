@@ -667,7 +667,8 @@ async def reply_portfolio_chat(arg: str, chat: int):
     return msg, kb, rep, photo
 
 
-HANDLERS = {"top": reply_top, "stock": reply_stock, "why": reply_why, "basket": reply_basket, "research": reply_research}
+HANDLERS = {"top": reply_top, "stock": reply_stock, "why": reply_why, "basket": reply_basket, "research": reply_research,
+            "price": reply_stock, "quote": reply_stock}  # people try /price NVDA first
 
 NO_STORE = "I can't reach my storage right now, so I couldn't do that. Try again in a moment."
 
@@ -866,7 +867,7 @@ async def run(name: str, arg: str, chat: int):
         except Exception:
             logging.warning("last_amount unavailable", exc_info=True)
         arg = " ".join(rest + ([f"{amt:g}"] if amt and rest else []))
-    tok = arg.split()[0] if name in ("stock", "why", "trade", "research") and arg.strip() else ""
+    tok = arg.split()[0] if name in ("stock", "price", "quote", "why", "trade", "research") and arg.strip() else ""
     if tok and not await coingecko.find(tok):
         s = await coingecko.suggest(tok)
         if s:
