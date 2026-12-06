@@ -92,6 +92,9 @@ async def real_prices(tickers: list[str], budget: float = 10) -> dict[str, dict]
         await asyncio.wait_for(asyncio.gather(*(one(t) for t in tickers)), budget)
     except asyncio.TimeoutError:
         logging.warning("real prices: budget hit, %d of %d back", len(out), len(tickers))
+        for t in tickers:  # the slow ones are skipped for a minute instead of slowing the next request too
+            if t.upper() not in out:
+                await _remember_fail(f"ref:fh:{t.upper()}")
     return out
 
 

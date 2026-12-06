@@ -102,7 +102,7 @@ _USED = contextvars.ContextVar("tools_used", default=None)  # list: one entry pe
 def _strip(result: dict, buttons: list) -> dict:
     used = _USED.get()
     if used is not None and "error" not in result:
-        used.append(1)
+        used.append("finnhub" if "real_stock_price_usd" in result or "premiums" in result else 1)
     b = result.pop("buttons", None)
     if b:
         buttons.extend(tuple(x) for x in b)
@@ -299,7 +299,9 @@ async def ask(user_id: int, text: str) -> tuple[str, list, bytes | None]:
     note = _cg.stale_note()
     if note and note.lower() not in reply.lower():
         reply += "\n" + note
-    if used and any(ch.isdigit() for ch in reply):  # source line only on replies built from CoinGecko tool data
+    if used and any(ch.isdigit() for ch in reply) and "finnhub" in used:
+        reply += "\n\n" + _cg.footer().replace("Data: CoinGecko", "Data: CoinGecko · stock prices: Finnhub", 1)
+    elif used and any(ch.isdigit() for ch in reply):  # source line only on replies built from CoinGecko tool data
         reply += "\n\n" + _cg.footer()
     photo = photos[-1] if photos else None
     logging.info("agent.ask reply_len=%s buttons=%s photo=%s",

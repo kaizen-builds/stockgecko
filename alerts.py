@@ -83,6 +83,13 @@ async def claim(kind: str, chat: int, t: str, ttl: int) -> bool:
     return await store._cmd("SET", f"sent:{kind}:{chat}:{t}", "1", "NX", "EX", ttl) == "OK"
 
 
+async def release_claim(kind: str, chat: int, t: str) -> None:
+    try:
+        await store.delete(f"sent:{kind}:{chat}:{t}")
+    except Exception:
+        pass
+
+
 async def listing(chat: int) -> tuple[dict, dict]:
     return await store.hgetall(f"watch:{chat}"), await store.hgetall(f"target:{chat}")
 
@@ -127,6 +134,7 @@ async def _prem_job(bot, sb) -> int:
             try:
                 await bot.send_message(chat, sb.fmt(text + "\n\n" + sb._foot(finnhub=True).strip()), reply_markup=sb.kbd(kb))
             except Exception as e:
+                await release_claim("prem", chat, t)
                 if type(e).__name__ == "TelegramForbiddenError":
                     await purge(chat)
                     break
@@ -154,7 +162,11 @@ async def _watch_chat(bot, sb, chat: int, by: dict, avg: float) -> int:
         if not await claim("watch", chat, t, COOLDOWN):
             continue
         text, kb = format_alert("watch", s, {"avg": avg})
-        await bot.send_message(chat, sb.fmt(text), reply_markup=sb.kbd(kb))
+        try:
+            await bot.send_message(chat, sb.fmt(text), reply_markup=sb.kbd(kb))
+        except Exception:
+            await release_claim("watch", chat, t)  # not delivered: let the next run try again
+            raise
         await store.hset(f"watch:{chat}", t, {**cfg, "last_alert_ts": now})
         n += 1
     return n
@@ -175,7 +187,11 @@ async def _target_chat(bot, sb, chat: int, by: dict, avg: float) -> int:
             if not await claim("target", chat, f"{t}:{lvl}", 3600):
                 continue
             text, kb = format_alert("target", by[t], {"dir": d, "level": lvl, "buy": cfg.get("buy")})
-            await bot.send_message(chat, sb.fmt(text), reply_markup=sb.kbd(kb))
+            try:
+                await bot.send_message(chat, sb.fmt(text), reply_markup=sb.kbd(kb))
+            except Exception:
+                await release_claim("target", chat, f"{t}:{lvl}")
+                raise
             await remove(chat, t, ("target",))  # one-shot
             n += 1
         elif price != last:

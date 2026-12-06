@@ -84,4 +84,5 @@ class handler(BaseHTTPRequestHandler):
     do_POST = do_GET  # some schedulers (e.g. Upstash QStash) send POST
 
     def log_message(self, fmt, *args):
-        logging.info("cron %s", fmt % args)
+        import re
+        logging.info("cron %s", re.sub(r"key=[^&\s\"]+", "key=[redacted]", fmt % args))  # never log the secret

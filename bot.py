@@ -869,6 +869,25 @@ async def reply_privacy(arg: str = ""):
 HANDLERS["privacy"] = reply_privacy
 
 
+async def _forget_orders(chat: int) -> None:
+    """Open orders and swaps still being confirmed: drop this chat's, so nothing messages them after /forget."""
+    for pat in ("order:*", "ochat:*"):
+        cursor = "0"
+        while True:
+            cursor, keys = await store._cmd("SCAN", cursor, "MATCH", pat, "COUNT", 200)
+            for k in keys or []:
+                v = await store.get(k)
+                if v == chat or (isinstance(v, dict) and v.get("chat") == chat):
+                    await store.delete(k)
+            if str(cursor) == "0":
+                break
+    items = await store.lrange("pendsig")
+    if any(it.get("chat") == chat for it in items):
+        await store.delete("pendsig")
+        for it in reversed([it for it in items if it.get("chat") != chat]):
+            await store.lpush("pendsig", it, keep=500)
+
+
 async def reply_forget(arg: str, chat: int):
     """Delete everything stored about this chat (privacy policy: /forget)."""
     if arg.strip().lower() != "yes":
@@ -883,6 +902,7 @@ async def reply_forget(arg: str, chat: int):
             await store.delete(k)
         for pat in (f"brief:{chat}:*", f"cd:{chat}:*", f"sent:*:{chat}:*", f"trades:{chat}:*", f"cb:{chat}:*"):
             await store.delete_matching(pat)  # dated and per-stock keys too, so nothing is left behind
+        await _forget_orders(chat)
     except Exception:
         logging.exception("forget failed")
         return _ok(NO_STORE)

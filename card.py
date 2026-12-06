@@ -177,6 +177,8 @@ def _usd(v, *, signed: bool = False) -> str:
         return f"{sign}${n / 1_000_000:,.2f}M"
     if n >= 1:
         return f"{sign}${n:,.2f}"
+    if n == 0 or n >= 0.01:
+        return f"{sign}${n:,.2f}"  # $0.00, $0.35
     body = f"{n:.4f}".rstrip("0").rstrip(".")
     return f"{sign}${body}"
 
