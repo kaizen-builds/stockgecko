@@ -33,7 +33,7 @@
 
 | Token vs real stock | Research | Practice card | Real buy |
 |---|---|---|---|
-| *(screenshot)* | *(screenshot)* | *(screenshot)* | *(Solscan link)* |
+| *(screenshot)* | *(screenshot)* | *(screenshot)* | [First real buy on Solscan](https://solscan.io/tx/9D1SCvieNQwuJ4PrhxKGznvF3JomkRrGknpoiyZNV5jBSEuXMikzRTgH3nL4T1Tz6xjzyBdTfThrC34vdeUUT9E) |
 
 ---
 
@@ -253,8 +253,8 @@ your wallet shows the swap  →  you approve
 | Wallet link by signed message | **Observed** with Phantom |
 | Buy flow up to the balance check ("add USDC") | **Observed** |
 | Jupiter swaps for $5 of NVDA and TSLA pass Solana simulation | **Observed** (simulated, not sent) |
-| Deeplink link and sign, on-chain "Bought" check, double-send and race protections | **Tested** against fake wallets and replayed or tampered replies; not yet seen with a real swap |
-| A real swap landing on Solscan | **Not yet observed**, pending a funded test |
+| Phantom/Solflare one-tap deeplink signing, double-send and race protections | **Tested** against fake wallets and replayed or tampered replies; the real buy above used the web approve page |
+| A real swap landing on Solscan | **Observed** on 6 Dec 2026: $2 USDC → 0.014813 NVDAx through Jupiter, approved on the web sign page, reported as "✅ Bought" only after the on-chain check. [Transaction](https://solscan.io/tx/9D1SCvieNQwuJ4PrhxKGznvF3JomkRrGknpoiyZNV5jBSEuXMikzRTgH3nL4T1Tz6xjzyBdTfThrC34vdeUUT9E) |
 | Solflare deeplink session format | **Not yet observed** with a real Solflare app; the web link page is the fallback |
 | Phantom's "new domain" warning on the approve page | **Expected** until Phantom reviews the domain |
 
